@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { useWorkspaceActive } from "./WorkspaceSurface";
 
 /** 从剪贴板事件里挑出图片文件；同一个文件可能同时出现在 items 和 files 里，去重一次 */
 export function imageFilesFromClipboard(data: DataTransfer | null): File[] {
@@ -28,11 +29,12 @@ export function imageFilesFromClipboard(data: DataTransfer | null): File[] {
  * 截图通常没有有意义的文件名，`useReferenceImages` 只要求 type/size 合规，所以不用改名。
  */
 export function useImagePaste(onImages: (files: File[]) => void, enabled = true) {
+  const workspaceActive = useWorkspaceActive();
   const handler = useRef(onImages);
   handler.current = onImages;
 
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled || !workspaceActive) return;
     const onPaste = (event: ClipboardEvent) => {
       if (event.defaultPrevented) return;
       const images = imageFilesFromClipboard(event.clipboardData);
@@ -42,5 +44,5 @@ export function useImagePaste(onImages: (files: File[]) => void, enabled = true)
     };
     window.addEventListener("paste", onPaste);
     return () => window.removeEventListener("paste", onPaste);
-  }, [enabled]);
+  }, [enabled, workspaceActive]);
 }

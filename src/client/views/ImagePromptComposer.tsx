@@ -24,10 +24,11 @@ export function invalidImageMention(prompt: string, imageCount: number): string 
 }
 
 export function ImagePromptComposer({
-  value, onChange, references, disabled, maxReferences, referenceError, defaultLimit, inpaint,
+  value, onChange, onPasteImages, references, disabled, maxReferences, referenceError, defaultLimit, inpaint,
 }: {
   value: string;
   onChange: (value: string) => void;
+  onPasteImages?: (files: File[]) => void;
   references: ReferenceController;
   disabled: boolean;
   maxReferences: number;
@@ -179,6 +180,7 @@ export function ImagePromptComposer({
             maxLength={20000}
             placeholder="描述画面内容，输入 @ 引用参考图……"
             onChange={onChange}
+            onPasteImages={onPasteImages}
             onTypedAt={(rect) => { setMentionRect(rect); setMentionOpen(true); }}
             onOpenItem={(item) => {
               const image = images.find(candidate => candidate.previewUrl === item.previewUrl);

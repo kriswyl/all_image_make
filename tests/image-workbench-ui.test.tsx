@@ -15,6 +15,8 @@ import { ImageActionMenu } from "../src/client/ui/ImageActionMenu";
 import { GlobalTooltip } from "../src/client/ui/GlobalTooltip";
 import { Copy, Download } from "lucide-react";
 import { HistoryView } from "../src/client/views/HistoryView";
+import { useImagePaste } from "../src/client/useImagePaste";
+import { WorkspaceSurface } from "../src/client/WorkspaceSurface";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -259,6 +261,73 @@ function task(id: string, channel: Channel, assets: Asset[]): Task {
     errorCode: null, errorMessage: null, createdAt, startedAt: createdAt, finishedAt: createdAt,
   };
 }
+
+it("图片工作台可在提示词和页面空白处粘贴参考图，切页后只由当前页面接收", () => {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const noop = () => {};
+  const otherPaste = vi.fn();
+  const createUrl = vi.fn((file: File) => "blob:" + file.name);
+  const originalCreate = Object.getOwnPropertyDescriptor(URL, "createObjectURL");
+  const originalRevoke = Object.getOwnPropertyDescriptor(URL, "revokeObjectURL");
+  Object.defineProperty(URL, "createObjectURL", { configurable: true, value: createUrl });
+  Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: noop });
+
+  function OtherView() {
+    useImagePaste(otherPaste);
+    return null;
+  }
+  function Harness({ imageActive }: { imageActive: boolean }) {
+    const model = imageChannel.models[0]!;
+    const references = useReferenceImages(noop, imageReferenceLimit(imageChannel.adapterType, model).max);
+    return <>
+      <WorkspaceSurface view="chat" active={!imageActive}><OtherView /></WorkspaceSurface>
+      <WorkspaceSurface view="generate" active={imageActive}>
+        <GenerateView channels={[imageChannel]} selectedChannelId={imageChannel.id} selectedModel={model}
+          tasks={[]} activeTask={null} references={references} inpaint={{ mask: null, apply: noop, clear: noop }}
+          onChannelChange={noop} onModelChange={noop} onTask={noop} onSelectTask={noop}
+          onAddChannel={noop} onConfigureChannel={noop} onToast={noop} onDiagnostics={noop} />
+      </WorkspaceSurface>
+    </>;
+  }
+  function paste(target: EventTarget, data: Partial<DataTransfer>) {
+    const event = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "clipboardData", { value: data });
+    act(() => { target.dispatchEvent(event); });
+  }
+  const screenshot = new File(["screenshot"], "截图.png", { type: "image/png" });
+  const copied = new File(["copied"], "结果.png", { type: "image/png" });
+  try {
+    act(() => root.render(<Harness imageActive />));
+    const editor = host.querySelector<HTMLElement>('.image-prompt-block [role="textbox"]')!;
+    editor.focus();
+    const range = document.createRange();
+    range.selectNodeContents(editor);
+    range.collapse(false);
+    window.getSelection()!.addRange(range);
+    paste(editor, { getData: () => "一只猫" });
+    paste(editor, { files: [screenshot] as unknown as FileList, getData: () => "" });
+    expect(readPromptText(editor)).toBe("一只猫");
+    expect(createUrl).toHaveBeenCalledExactlyOnceWith(screenshot);
+    paste(document.body, { files: [copied] as unknown as FileList });
+    expect(createUrl.mock.calls).toEqual([[screenshot], [copied]]);
+    expect(otherPaste).not.toHaveBeenCalled();
+
+    act(() => root.render(<Harness imageActive={false} />));
+    paste(document.body, { files: [screenshot] as unknown as FileList });
+    expect(otherPaste).toHaveBeenCalledExactlyOnceWith([screenshot]);
+    expect(createUrl).toHaveBeenCalledTimes(2);
+  } finally {
+    window.getSelection()?.removeAllRanges();
+    act(() => root.unmount());
+    host.remove();
+    if (originalCreate) Object.defineProperty(URL, "createObjectURL", originalCreate);
+    else Reflect.deleteProperty(URL, "createObjectURL");
+    if (originalRevoke) Object.defineProperty(URL, "revokeObjectURL", originalRevoke);
+    else Reflect.deleteProperty(URL, "revokeObjectURL");
+  }
+});
 
 it("右键生成历史时直接下载该缩略图对应的原图，左键仍用于切换任务", async () => {
   vi.stubGlobal("fetch", vi.fn(async () => new Response(new Blob(["image"]))));

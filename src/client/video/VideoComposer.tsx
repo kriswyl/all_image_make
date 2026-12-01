@@ -59,6 +59,7 @@ export interface VideoComposerProps {
   onDraftChange: (patch: Partial<VideoDraft>) => void;
   onModeChange: (mode: VideoModeSpec) => void;
   onAddImages: (files: File[]) => void;
+  onPasteImages?: (files: File[]) => void;
   onRemoveImage: (previewUrl: string) => void;
   onSelectVideos: (files: File[]) => void;
   onRemoveVideo: (id: string) => void;
@@ -716,6 +717,7 @@ export function VideoComposer(props: VideoComposerProps) {
               maxLength={caps?.maxPromptLength ?? 20000}
               placeholder="描述视频内容，输入 @ 引用已上传的图片、视频或音频……"
               onChange={(next) => onDraftChange({ prompt: next })}
+              onPasteImages={props.onPasteImages}
               onFocusChange={setPromptFocused}
               onTypedAt={(rect) => {
                 // 刚敲下一个 @ 就打开素材列表，接着选一个即可插成 @图片1

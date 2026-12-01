@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useImperativeHandle, useRef } from "react";
 import type { Ref } from "react";
+import { imageFilesFromClipboard } from "../useImagePaste";
 import type { MentionItem } from "./VideoMentionPanel";
 import type { PanelAnchorRect } from "./useAnchoredPanel";
 
@@ -32,6 +33,7 @@ export interface PromptEditorProps {
   maxLength?: number;
   onChange: (next: string) => void;
   onFocusChange?: (focused: boolean) => void;
+  onPasteImages?: (files: File[]) => void;
   /** 在输入框里敲下一个 @：把面板锚到光标处 */
   onTypedAt: (rect: PanelAnchorRect | null) => void;
   onOpenItem: (item: MentionItem, rect: PanelAnchorRect) => void;
@@ -384,6 +386,13 @@ export function PromptEditor(props: PromptEditorProps) {
       }}
       onPaste={(event) => {
         event.preventDefault();
+        if (props.onPasteImages) {
+          const images = imageFilesFromClipboard(event.clipboardData);
+          if (images.length) {
+            props.onPasteImages(images);
+            return;
+          }
+        }
         const text = event.clipboardData.getData("text/plain");
         if (text) insertPlainText(text);
         sync();

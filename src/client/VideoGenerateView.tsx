@@ -242,7 +242,8 @@ export function VideoGenerateView(props: {
     if (files.length > room) { props.onToast("error", `当前模式最多 ${maxImages} 张图，还可添加 ${room} 张`); return; }
     addImages(files);
   }, [submitting, reading, maxImages, bucket.images.length, addImages, props]);
-  useImagePaste(pasteImages, Boolean(adapterType) && !submitting && !reading && maxImages > 0);
+  const imagePasteEnabled = Boolean(adapterType) && !submitting && !reading && maxImages > 0;
+  useImagePaste(pasteImages, imagePasteEnabled);
 
   function changeMode(next: { id: string }) {
     if (!adapterType) return;
@@ -505,6 +506,7 @@ export function VideoGenerateView(props: {
                 onDraftChange={updateDraft}
                 onModeChange={changeMode}
                 onAddImages={addImages}
+                onPasteImages={imagePasteEnabled ? pasteImages : undefined}
                 onRemoveImage={(previewUrl) => props.media.removeImage(key, previewUrl)}
                 onSelectVideos={(files) => void selectVideos(files)}
                 onRemoveVideo={(id) => props.media.removeVideo(key, id)}

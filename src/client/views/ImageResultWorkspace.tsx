@@ -12,6 +12,7 @@ import { MidjourneyActions } from "../ui/MidjourneyActions";
 import { LoadingIndicator } from "../ui/LoadingIndicator";
 import { useAnchoredPanelStyle, usePanelDismiss, type PanelAnchorRect } from "../video/useAnchoredPanel";
 import { ImageActionMenu } from "../ui/ImageActionMenu";
+import { useWorkspaceActive } from "../WorkspaceSurface";
 import { IMAGE_STARTERS } from "./image-starters";
 import { retryImageResult } from "./image-result-actions";
 
@@ -21,6 +22,7 @@ export function ImageResultWorkspace({ task, tasks, references, onDiagnostics, o
   /** 空态里点示例图：把对应提示词填进下方输入框 */
   onStarterPrompt?: (prompt: string) => void;
 }) {
+  const workspaceActive = useWorkspaceActive();
   const busy = task && !terminalStatuses.includes(task.status);
   const [downloading, setDownloading] = useState(false);
   const [previewAsset, setPreviewAsset] = useState<Asset | null>(null);
@@ -96,6 +98,7 @@ export function ImageResultWorkspace({ task, tasks, references, onDiagnostics, o
   }, [activeAsset, copying, onToast]);
 
   useEffect(() => {
+    if (!workspaceActive) return;
     const onKey = (event: KeyboardEvent) => {
       if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "c" || event.defaultPrevented) return;
       const target = event.target as HTMLElement | null;
@@ -107,7 +110,7 @@ export function ImageResultWorkspace({ task, tasks, references, onDiagnostics, o
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [activeAsset, copyActiveImage]);
+  }, [workspaceActive, activeAsset, copyActiveImage]);
 
   async function cancel() {
     if (!task) return;

@@ -175,7 +175,8 @@ export function GenerateView(props: {
     if (submitting || readingImage) return;
     references.dropFiles(files);
   }, [submitting, readingImage, references]);
-  useImagePaste(pasteImages, !submitting && !readingImage && !maskEditorOpen);
+  const imagePasteEnabled = !submitting && !readingImage && !maskEditorOpen;
+  useImagePaste(pasteImages, imagePasteEnabled);
 
   const quickSummary = isSeedream
     ? (seedreamQuality === "custom" ? [`${customWidth}×${customHeight}`, count + " 张"] : [aspectRatio === "auto" ? "自动比例" : aspectRatio, seedreamQuality, count + " 张"])
@@ -320,6 +321,7 @@ export function GenerateView(props: {
             <ImagePromptComposer
               value={prompt}
               onChange={setPrompt}
+              onPasteImages={imagePasteEnabled ? pasteImages : undefined}
               references={references}
               disabled={submitting}
               maxReferences={referenceLimit.max}
