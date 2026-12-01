@@ -1,8 +1,8 @@
 import fs from "node:fs";
-import os from "node:os";
+import { createHash, createPublicKey, verify } from "node:crypto";
 import path from "node:path";
-import { openAsBlob } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { z } from "zod";
 import { readBrand } from "./brand.mjs";
 
 /**
@@ -15,15 +15,16 @@ import { readBrand } from "./brand.mjs";
  * 品牌从 CHATCANVAS_BRAND 决定（默认 chatcanvas），仓库地址取 brand.json 的
  * `desktop.updater.releasesUrl`，所以航天ai 不需要另写一份脚本。
  *
- * 两条容易踩的规则：
- * ① Gitee 不接受同名附件覆盖，更新清单必须「先删后传」，否则会堆出一串 latest.json；
- * ② 建 release 必须带 target_commitish，缺了会 400。
+ * 安装包不可变。更新清单先上传、按附件 ID 验证，再清理旧副本。
  */
 
 /** Gitee 普通仓库单附件上限。超了先在这里报错，别等传到一半失败。 */
 const MAX_ASSET_BYTES = 100 * 1024 * 1024;
 /** 自动更新清单的固定标签，和 GitHub 那套保持一致。 */
 const UPDATER_TAG = "updater";
+const MANIFEST_NAME = "latest.json";
+const VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+const manifestTimestamp = z.iso.datetime({ offset: true });
 
 const brand = readBrand();
 const releasesUrl = brand.desktop.updater.releasesUrl;
@@ -33,6 +34,7 @@ const parsed = new RegExp("^https://gitee\\.com/([^/]+)/([^/]+)/releases/?$").ex
 if (!parsed) throw new Error(`releasesUrl 不是 Gitee 发行版地址：${releasesUrl}`);
 const [, owner, repo] = parsed;
 const apiBase = `https://gitee.com/api/v5/repos/${owner}/${repo}`;
+const releaseDownloadRoot = `https://gitee.com/${owner}/${repo}/releases/download`;
 
 async function api(route, init = {}) {
   // 每次调用时再读：模块加载时就固定下来会让测试没法注入令牌，
@@ -41,14 +43,14 @@ async function api(route, init = {}) {
   if (!token) throw new Error("缺少 GITEE_TOKEN 环境变量");
   const response = await fetch(`${apiBase}${route}`, {
     ...init,
-    headers: { Authorization: `Bearer ${token}`, ...init.headers },
+    headers: { Authorization: `Bearer ${token}`, Accept: "application/json", ...init.headers },
+    signal: AbortSignal.timeout(180_000),
   });
   return response;
 }
 
 /** 取 CHANGELOG 里某个版本的小节；找不到就返回空串，别让说明缺失阻断发版。 */
-function changelogSection(tag) {
-  const file = path.join(process.cwd(), brand.desktop.updater.changelog);
+function changelogSection(tag, file = brand.desktop.updater.changelog) {
   if (!fs.existsSync(file)) return "";
   const text = fs.readFileSync(file, "utf8").replace(/\r\n/g, "\n");
   const version = tag.replace(/^[a-z-]*v/, "");
@@ -89,22 +91,16 @@ async function ensureRelease(tag, title, body) {
   return release;
 }
 
-async function removeAsset(release, name) {
-  const existing = release.assets?.find((asset) => asset.name === name);
-  if (!existing) return false;
-  const response = await api(`/releases/${release.id}/attach_files/${existing.id}`, { method: "DELETE" });
+async function removeAsset(release, { id, name }) {
+  const response = await api(`/releases/${release.id}/attach_files/${id}`, { method: "DELETE" });
   if (!response.ok) throw new Error(`删除旧附件 ${name} 失败 HTTP ${response.status}: ${await response.text()}`);
-  // 必须同步内存里的列表：后面 attach 会用它判断「是否已存在」，
-  // 不同步就会出现「文件已删除、脚本却以为还在，于是跳过上传并报告成功」。
-  release.assets = (release.assets ?? []).filter((asset) => asset.name !== name);
   console.log(`已删除旧附件 ${name}`);
-  return true;
 }
 
 /** 下载附件内容；失败返回 null（调用方必须把 null 当成「无法确认」。 */
 async function downloadAsset(asset) {
   try {
-    const response = await fetch(asset.browser_download_url, { redirect: "follow" });
+    const response = await fetch(asset.browser_download_url, { signal: AbortSignal.timeout(180_000) });
     if (!response.ok) return null;
     return Buffer.from(await response.arrayBuffer());
   } catch {
@@ -115,14 +111,13 @@ async function downloadAsset(asset) {
 /**
  * 上传附件。
  *
- * `immutable`（安装包与签名）为 true 时，同名附件只要内容不同就拒绝——
+ * 安装包与签名同名附件只要内容不同就拒绝——
  * 已发布的安装包被覆盖会让清单里的签名对不上，已装用户下载后验签失败。
- * 只有生成出来的清单走 `immutable: false`，且它由 replaceManifest 备份保护。
  *
  * 这里比对的是完整内容而不是大小：等长但内容不同的两次构建并不罕见，
  * 只看 size 会把它们当成同一份，最后表现为「发布成功、客户端验签失败」。
  */
-async function attach(release, file, { immutable = true } = {}) {
+async function attach(release, file) {
   const name = path.basename(file);
   const local = fs.readFileSync(file);
   const size = local.length;
@@ -135,113 +130,172 @@ async function attach(release, file, { immutable = true } = {}) {
 
   const existing = release.assets?.find((asset) => asset.name === name);
   if (existing) {
-    if (!immutable) {
-      await removeAsset(release, name);
-    } else {
-      const online = await downloadAsset(existing);
-      if (!online) {
-        throw new Error(
-          `线上已有 ${name}，但读取失败，无法确认它和本次构建是否同一份文件。\n` +
-            "这种情况下继续发布，更新清单的签名可能指向错误内容，所以本次不继续。稍后重试。",
-        );
-      }
-      if (online.length === size && online.equals(local)) {
-        console.log(`${name} 已存在且内容一致，跳过`);
-        return;
-      }
+    const online = await downloadAsset(existing);
+    if (!online) {
       throw new Error(
-        [
-          `线上已有 ${name}，但内容和本次构建不同（线上 ${online.length} B，本地 ${size} B）。`,
-          "已发布的安装包不能覆盖：更新清单里的签名会对不上，已安装用户下载后会验签失败。",
-          "正确做法是把版本号加一后重新发布，不要复用同一个 tag。",
-        ].join("\n"),
+        `线上已有 ${name}，但读取失败，无法确认它和本次构建是否同一份文件。请稍后重试。`,
       );
     }
+    if (online.equals(local)) {
+      console.log(`${name} 已存在且内容一致，跳过`);
+      return;
+    }
+    throw new Error(
+      `线上已有 ${name}，但内容和本次构建不同。已发布的安装包不能覆盖，请增加版本号后再发布。`,
+    );
   }
 
+  await uploadAsset(release, name, local);
+  release.assets = [...(release.assets ?? []), { name }];
+}
+
+async function uploadAsset(release, name, bytes) {
   const form = new FormData();
-  form.set("file", await openAsBlob(file), name);
-  console.log(`正在上传 ${name} (${size} bytes)`);
+  form.set("file", new Blob([bytes]), name);
+  console.log(`正在上传 ${name} (${bytes.length} bytes)`);
   const response = await api(`/releases/${release.id}/attach_files`, { method: "POST", body: form });
   if (!response.ok) throw new Error(`上传 ${name} 失败 HTTP ${response.status}: ${await response.text()}`);
   console.log(`上传完成 ${name}`);
-  release.assets = [...(release.assets ?? []), { name }];
+  return response;
 }
 
 /** 语义化比较，只处理 X.Y.Z（更新清单里就是这个格式）。 */
 function compareVersions(left, right) {
-  const parse = (value) => String(value).split(".").map((part) => Number(part) || 0);
+  const parse = (value) => value.split(".").map(BigInt);
   const a = parse(left);
   const b = parse(right);
-  for (let i = 0; i < Math.max(a.length, b.length); i += 1) {
-    const diff = (a[i] ?? 0) - (b[i] ?? 0);
-    if (diff !== 0) return diff > 0 ? 1 : -1;
+  for (let i = 0; i < 3; i += 1) {
+    if (a[i] !== b[i]) return a[i] > b[i] ? 1 : -1;
   }
   return 0;
 }
 
-/**
- * 替换自动更新清单。
- *
- * 三条硬规则，每一条都对应一种「发布成功但客户端挂了」的故障：
- *   1. 线上已有清单却读不到 → 直接放弃。拿不到备份就删，等于让所有用户的检查更新中断；
- *   2. 读到了但不合法 → 放弃，不猜；
- *   3. 版本会倒退 → 放弃，除非显式 --allow-downgrade。
- * 只有三条都过，才动线上文件。
- */
-async function replaceManifest(release, file, { allowDowngrade = false } = {}) {
-  const next = JSON.parse(fs.readFileSync(file, "utf8"));
-  const existing = release.assets?.find((asset) => asset.name === "latest.json");
-
-  let backupText = null;
-  if (existing) {
-    const online = await downloadAsset(existing);
-    if (!online) {
-      throw new Error(
-        "线上已有更新清单，但读取失败（网络或附件地址异常）。\n" +
-          "此时删除它会让所有已安装用户的检查更新中断，所以本次不替换；稍后重试。",
-      );
-    }
-    backupText = online.toString("utf8");
-    let current;
-    try {
-      current = JSON.parse(backupText);
-    } catch {
-      throw new Error("线上更新清单不是合法 JSON，无法判断版本。请先人工确认线上状态再发布。");
-    }
-    if (current?.version && compareVersions(next.version, current.version) < 0 && !allowDowngrade) {
-      throw new Error(
-        `更新清单版本会倒退：线上 ${current.version} → 本次 ${next.version}。\n` +
-          "客户端不会把降级当成更新，还会让已经升到新版的用户看不到后续版本。确认要回退请加 --allow-downgrade。",
-      );
-    }
-    await removeAsset(release, "latest.json");
-  }
-
+function parseManifest(bytes, label, expectedTag) {
+  let manifest;
   try {
-    await attach(release, file, { immutable: false });
-  } catch (error) {
-    if (backupText) {
-      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gitee-manifest-"));
-      const restorePath = path.join(dir, "latest.json");
-      fs.writeFileSync(restorePath, backupText, "utf8");
-      try {
-        await attach(release, restorePath, { immutable: false });
-        console.log("新清单上传失败，已恢复上一份可用清单");
-      } catch (restoreError) {
-        console.error(`恢复旧清单也失败：${restoreError instanceof Error ? restoreError.message : restoreError}`);
-      } finally {
-        fs.rmSync(dir, { recursive: true, force: true });
-      }
-    }
-    throw error;
+    manifest = JSON.parse(bytes.toString("utf8"));
+  } catch {
+    throw new Error(`${label}不是合法 JSON`);
   }
+  const { version, notes, pub_date: pubDate, platforms } = manifest ?? {};
+  const platform = platforms?.["windows-x86_64"];
+  if (typeof version !== "string" || !VERSION.test(version)
+    || (notes !== undefined && typeof notes !== "string")
+    || (pubDate !== undefined && !manifestTimestamp.safeParse(pubDate).success)
+    || typeof platform?.url !== "string" || typeof platform.signature !== "string" || !platform.signature.trim()) {
+    throw new Error(`${label}缺少有效的版本号、Windows 下载地址或签名，或说明字段格式无效`);
+  }
+  const tag = `v${version}`;
+  if (expectedTag !== undefined && tag !== expectedTag) throw new Error("更新清单版本与发布标签不一致");
+
+  const stem = `${brand.id}-v${version}-win-x64-setup`;
+  const file = [`${stem}.exe`, `${stem}.nsis.zip`].find((name) => platform.url === `${releaseDownloadRoot}/${tag}/${name}`);
+  if (!file) throw new Error(`${label}的安装包地址与品牌、版本或发布仓库不匹配`);
+  return { bytes, version, file, url: platform.url, signature: platform.signature.trim() };
+}
+
+/** 与 Tauri 更新器一致，验证安装包及 minisign 可信注释。 */
+function verifyBundle(manifest, installer, signature, pubkey = brand.desktop.updater.pubkey) {
+  if (manifest.signature !== signature.toString("utf8").trim()) {
+    throw new Error("更新清单与安装包签名附件不一致");
+  }
+  const publicText = Buffer.from(pubkey, "base64").toString("utf8").trim().split(/\r?\n/);
+  const sigText = Buffer.from(manifest.signature, "base64").toString("utf8").trim().split(/\r?\n/);
+  const key = Buffer.from(publicText[1] ?? "", "base64");
+  const sig = Buffer.from(sigText[1] ?? "", "base64");
+  const globalSig = Buffer.from(sigText[3] ?? "", "base64");
+  const prefix = "trusted comment: ";
+  const algorithm = sig.subarray(0, 2).toString("ascii");
+  if (key.length !== 42 || sig.length !== 74 || globalSig.length !== 64 || !sigText[2]?.startsWith(prefix)
+    || !key.subarray(2, 10).equals(sig.subarray(2, 10)) || !["Ed", "ED"].includes(algorithm)) {
+    throw new Error("安装包签名格式无效或签名公钥不匹配");
+  }
+  const publicKey = createPublicKey({ type: "spki", format: "der",
+    key: Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), key.subarray(10)]) });
+  const payload = algorithm === "ED" ? createHash("blake2b512").update(installer).digest() : installer;
+  const detached = sig.subarray(10);
+  const comment = sigText[2].slice(prefix.length);
+  if (!verify(null, payload, publicKey, detached)
+    || !verify(null, Buffer.concat([detached, Buffer.from(comment)]), publicKey, globalSig)) {
+    throw new Error("安装包未通过品牌公钥验签");
+  }
+  const signedVersion = comment.split("\t").find((entry) => entry.startsWith("version:"))?.slice("version:".length);
+  if (signedVersion && signedVersion.replace(/^v/, "") !== manifest.version) throw new Error("安装包签名中的版本与清单不一致");
+}
+
+async function verifyPublishedBundle(manifest) {
+  const [installer, signature] = await Promise.all([
+    downloadAsset({ browser_download_url: manifest.url }),
+    downloadAsset({ browser_download_url: `${manifest.url}.sig` }),
+  ]);
+  if (!installer || !signature) throw new Error("安装包或签名附件无法从发布地址公开下载");
+  verifyBundle(manifest, installer, signature);
+}
+
+async function readManifestAssets(release) {
+  const route = `/releases/${release.id}/attach_files`;
+  const matches = [];
+  for (let page = 1; ; page += 1) {
+    const response = await api(`${route}?page=${page}&per_page=100`);
+    if (!response.ok) throw new Error(`读取更新清单附件列表失败 HTTP ${response.status}`);
+    const assets = await response.json();
+    if (!Array.isArray(assets)) throw new Error("更新清单附件列表格式无效");
+    matches.push(...assets.filter((asset) => asset.name === MANIFEST_NAME));
+    if (assets.length < 100) break;
+  }
+  return Promise.all(matches.map(async ({ id }) => {
+    if (!/^\d+$/.test(String(id))) throw new Error("更新清单附件 ID 无效");
+    const download = await api(`${route}/${id}/download`, { headers: { Accept: "application/octet-stream" } });
+    if (!download.ok) throw new Error(`线上已有更新清单，但读取失败 HTTP ${download.status}。已保留旧清单。`);
+    const bytes = Buffer.from(await download.arrayBuffer());
+    return { id, name: MANIFEST_NAME, ...parseManifest(bytes, "线上更新清单") };
+  }));
+}
+
+function rejectDowngrade(next, current, allowDowngrade) {
+  const newer = current.find(({ version }) => compareVersions(next.version, version) < 0);
+  if (newer && !allowDowngrade) {
+    throw new Error(`更新清单版本会倒退：线上 ${newer.version} → 本次 ${next.version}。确认要回退请加 --allow-downgrade。`);
+  }
+}
+
+async function replaceManifest(release, next, { allowDowngrade = false } = {}) {
+  let candidates = await readManifestAssets(release);
+  rejectDowngrade(next, candidates, allowDowngrade);
+  let verified = candidates.find(({ bytes }) => bytes.equals(next.bytes));
+  if (!verified) {
+    // Gitee 的发布地址按文件名查找。先上传同名附件，再按 ID 回读，避免误把旧件当成新件。
+    // 若平台拒绝同名上传、改名或返回的内容有误，保留当前附件，等待安全重试。
+    const previousIds = new Set(candidates.map(({ id }) => String(id)));
+    const uploaded = await uploadAsset(release, MANIFEST_NAME, next.bytes);
+    const asset = await uploaded.json();
+    if (!/^\d+$/.test(String(asset?.id)) || previousIds.has(String(asset.id)) || asset.name !== MANIFEST_NAME) {
+      throw new Error("Gitee 未返回独立的新清单附件，已保留旧清单");
+    }
+    candidates = await readManifestAssets(release);
+    verified = candidates.find(({ id, bytes }) => String(id) === String(asset.id) && bytes.equals(next.bytes));
+    if (!verified) throw new Error("无法确认新清单已独立保存，已保留旧清单");
+    rejectDowngrade(next, candidates, allowDowngrade);
+  }
+
+  for (const candidate of candidates) {
+    if (candidate.id !== verified.id) await removeAsset(release, candidate);
+  }
+
+  const publicUrl = `${releaseDownloadRoot}/${UPDATER_TAG}/${MANIFEST_NAME}`;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const actual = await downloadAsset({ browser_download_url: publicUrl });
+    if (actual?.equals(next.bytes)) return;
+    if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+  throw new Error("新清单已保存，但公开下载地址尚未返回新内容。请保留附件并稍后重试。");
 }
 
 function parseArgs(argv) {
   const files = [];
   let tag = "";
   let updater = "";
+  let changelog;
   let allowDowngrade = false;
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
@@ -253,27 +307,39 @@ function parseArgs(argv) {
       allowDowngrade = true;
       continue;
     }
-    if (arg === "--updater") {
-      updater = argv[index + 1] ?? "";
-      if (!updater) throw new Error("--updater 缺少文件路径");
+    if (arg === "--updater" || arg === "--changelog") {
+      const file = argv[index + 1];
+      if (!file || file.startsWith("--")) throw new Error(`${arg} 缺少文件路径`);
+      if (arg === "--updater") updater = file;
+      else changelog = file;
       index += 1;
       continue;
     }
     if (!tag) tag = arg;
     else files.push(arg);
   }
-  return { tag, files, updater, allowDowngrade };
+  return { tag, files, updater, changelog, allowDowngrade };
 }
 
-async function main() {
-  const { tag, files, updater, allowDowngrade } = parseArgs(process.argv.slice(2));
+async function main(args = process.argv.slice(2)) {
+  const { tag, files, updater, changelog, allowDowngrade } = parseArgs(args);
   if (!tag || (!files.length && !updater)) {
     throw new Error(
       "用法：GITEE_TOKEN=... node scripts/publish-gitee-release.mjs <tag> <文件...> [--updater latest.json] [--allow-downgrade]",
     );
   }
 
-  const notes = changelogSection(tag) || `${brand.productName} ${tag}`;
+  const next = updater ? parseManifest(fs.readFileSync(updater), "本次更新清单", tag) : null;
+  if (files.some((file) => path.basename(file) === MANIFEST_NAME)) {
+    throw new Error("请通过 --updater 发布更新清单");
+  }
+  if (next && files.length) {
+    const installer = files.find((file) => path.basename(file) === next.file);
+    const signature = files.find((file) => path.basename(file) === `${next.file}.sig`);
+    if (!installer || !signature) throw new Error("请提供清单对应的安装包和 .sig 附件");
+    verifyBundle(next, fs.readFileSync(installer), fs.readFileSync(signature));
+  }
+  const notes = changelogSection(tag, changelog) || `${brand.productName} ${tag}`;
 
   if (files.length) {
     const release = await ensureRelease(
@@ -285,9 +351,10 @@ async function main() {
   }
 
   // 清单永远最后传：先保证不可变附件都在，再切版本指向。
-  if (updater) {
+  if (next) {
+    await verifyPublishedBundle(next);
     const release = await ensureRelease(UPDATER_TAG, UPDATER_TAG, "自动更新清单（latest.json），由发布流程维护，请勿手动修改。");
-    await replaceManifest(release, updater, { allowDowngrade });
+    await replaceManifest(release, next, { allowDowngrade });
   }
 
   console.log("全部完成");
@@ -305,7 +372,7 @@ function invokedDirectly() {
 
 // 导出给测试用：发布链路的几个判断（版本倒退、附件内容比对、清单备份）
 // 都是「错了就静默发坏包」的类型，必须有回归测试兜着。
-export { compareVersions, attach, replaceManifest, downloadAsset };
+export { compareVersions, attach, parseManifest, replaceManifest, verifyBundle, main };
 
 if (invokedDirectly()) {
   main().catch((error) => {

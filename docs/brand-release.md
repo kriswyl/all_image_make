@@ -149,8 +149,7 @@ node node_modules/@tauri-apps/cli/tauri.js signer sign /tmp/t.txt \
 | `HANGTIANAI_SIGNING_PRIVATE_KEY` | 私钥全文 | GitHub → Settings → Secrets and variables → Actions → **Secrets** |
 | `GITEE_TOKEN` | Gitee 私人令牌（勾 projects） | 同上 |
 
-两个都要。Workflow 里写成 `secrets.X || vars.X`，容忍误配到 Variables 标签页，
-但**私钥放 Variables 是明文存储，发现配错了要挪到 Secrets**。
+两个值都应配置为 Secrets。发布流程只从 Secrets 读取签名私钥和 Gitee 令牌。
 
 工作流的构建 job 声明了 `environment: image_key`，所以环境级 Secret 也能读到。
 
@@ -179,7 +178,9 @@ git tag v2.4.8 && git push && git push --tags
 两条互相独立，Gitee 出问题不会把主版发布拖红。
 
 补发某次构建（不改代码）用 Actions 页面的 **Run workflow**，
-`release_tag` 填已有 tag 即可。
+`release_tag` 填已有 tag。安装包和发行说明取该标签，Gitee 发布工具取本次运行的工作流提交。补发时应在包含当前发布修复的分支上运行工作流。
+
+只补发航天AI 的 Mac 安装包时，在 **Release Hangtianai** 中填写 `release_tag` 并勾选「只补发 Apple Silicon DMG」。这时只运行 Mac 构建和 GitHub 发布作业。
 
 ### 手动（CI 不可用时兜底）
 
@@ -197,7 +198,7 @@ npx tsx scripts/write-latest-json.ts \
   --changelog CHANGELOG-hangtianai.md \
   --out artifacts/latest.json
 
-# 3) 上传（先附件、后清单）
+# 3) 上传安装包和签名，核对公开下载后再更新清单
 GITEE_TOKEN=xxx CHATCANVAS_BRAND=hangtianai node scripts/publish-gitee-release.mjs \
   v2.4.7 \
   artifacts/hangtianai-v2.4.7-win-x64-setup.exe \
@@ -205,7 +206,7 @@ GITEE_TOKEN=xxx CHATCANVAS_BRAND=hangtianai node scripts/publish-gitee-release.m
   --updater artifacts/latest.json
 ```
 
-顺序不能反：清单先指过去而附件还没传完，中间那段时间检查更新的用户会拿到 404。
+脚本会匿名下载安装包和签名，用对应品牌的公钥验签。清单的版本、标签、下载地址和签名全部匹配后才会进入更新步骤。
 
 macOS 的 dmg 只能由 macOS 机器产出，Windows 上无法交叉编译，
 所以本地兜底只覆盖 Windows；mac 版仍要等 CI 或找一台 Mac。
@@ -218,18 +219,16 @@ macOS 的 dmg 只能由 macOS 机器产出，Windows 上无法交叉编译，
 `publish-gitee-release.mjs` 会下载线上同名附件**逐字节比对**（不是只比大小，
 等长但内容不同的两次构建并不罕见）：
 
-- 内容一致 → 幂等跳过，重跑 CI 是安全的
+- 内容一致 → 复用线上附件，适合补传其余文件
 - 内容不同 → 直接报错，要求把版本号加一
 
 要重新发同一个版本，正确做法只有一个：**改版本号，发新 tag**。
 
-清单是唯一允许替换的附件，而且有三道前置检查，任何一道不过都不会动线上文件：
+脚本会检查清单结构和版本。线上已有的清单须能按附件 ID 读取，上传前也会检查版本是否倒退。需要主动回退时传入 `--allow-downgrade`。
 
-1. 线上已有清单却读不到 → 放弃（拿不到备份就删，等于所有用户的更新一起中断）
-2. 读到了但不是合法 JSON → 放弃
-3. 新版本低于线上 → 放弃，除非显式加 `--allow-downgrade`
+固定的 `updater/latest.json` 地址继续供已安装客户端使用。脚本先上传同名新附件，按新附件 ID 回读并比对内容，然后清理旧副本，最后验证公开地址。若 Gitee 拒绝同名上传、自动改名或回读失败，脚本保留旧清单并报错。若只清理旧附件失败，重跑会复用已经验证的新清单。
 
-通过之后才「备份 → 删除 → 上传」，上传失败会用备份把旧清单补回去。
+CI 的 Gitee 发布任务串行运行。手动补发时请避免同时运行另一个发布任务。
 
 ---
 

@@ -1,173 +1,216 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { BRAND } from "../src/shared/brand.generated";
 
-/**
- * Gitee 发布脚本的回归测试。
- *
- * 这里守的是四种「脚本报告成功、客户端却拿不到更新」的故障：
- *   1. 读不到线上清单却把它删了；
- *   2. 清单版本倒退；
- *   3. 同名附件等长但内容不同（只比大小会漏）；
- *   4. 内容真的相同时要能幂等跳过。
- *
- * 脚本是 CLI，通过 mock 全局 fetch 来模拟 Gitee 的响应。
- */
-// @ts-ignore 脚本是 .mjs，没有类型声明
+interface Manifest {
+  bytes: Buffer;
+  version: string;
+  file: string;
+  url: string;
+  signature: string;
+}
+interface Release {
+  id: number;
+  assets?: Array<{ name: string; browser_download_url?: string }>;
+}
+// @ts-ignore The CLI has no TypeScript declaration.
 const mod = await import("../scripts/publish-gitee-release.mjs");
-const { compareVersions, attach, replaceManifest } = mod as {
+const { compareVersions, attach, parseManifest, replaceManifest, verifyBundle, main } = mod as {
   compareVersions: (a: string, b: string) => number;
-  attach: (release: unknown, file: string, options?: { immutable?: boolean }) => Promise<void>;
-  replaceManifest: (release: unknown, file: string, options?: { allowDowngrade?: boolean }) => Promise<void>;
+  attach: (release: Release, file: string) => Promise<void>;
+  parseManifest: (bytes: Buffer, label: string, tag?: string) => Manifest;
+  replaceManifest: (release: Release, manifest: Manifest, options?: { allowDowngrade?: boolean }) => Promise<void>;
+  verifyBundle: (manifest: Manifest, bundle: Buffer, signature: Buffer, publicKey: string) => void;
+  main: (args: string[]) => Promise<void>;
 };
 
-let dir = "";
-const calls: string[] = [];
+const downloads = BRAND.releasesUrl.replace(/\/releases\/?$/, "/releases/download");
+const publicManifest = new URL(`${downloads}/updater/latest.json`).pathname;
 
-function writeTemp(name: string, content: string | Buffer) {
+function manifestBytes(version: string, signature = "fixture-signature", override: Record<string, unknown> = {}) {
+  return Buffer.from(JSON.stringify({
+    version,
+    pub_date: "2026-11-25T03:00:00Z",
+    platforms: { "windows-x86_64": { url: `${downloads}/v${version}/${BRAND.id}-v${version}-win-x64-setup.exe`, signature } },
+    ...override,
+  }));
+}
+
+const current = manifestBytes("2.4.7");
+const candidate = parseManifest(manifestBytes("2.4.8"), "测试清单", "v2.4.8");
+
+let dir: string;
+function writeTemp(name: string, bytes: Buffer) {
   const file = path.join(dir, name);
-  fs.writeFileSync(file, content);
+  fs.writeFileSync(file, bytes);
   return file;
-}
-
-function manifestAsset(url = "https://example.com/latest.json") {
-  return { id: 9, name: "latest.json", browser_download_url: url };
-}
-
-function releaseWith(assets: Array<{ id: number; name: string; browser_download_url: string }>, id = 1) {
-  return { id, assets };
 }
 
 beforeEach(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), "gitee-test-"));
-  calls.length = 0;
-  process.env.GITEE_TOKEN = "test-token";
+  vi.stubEnv("GITEE_TOKEN", "test-token");
 });
 
 afterEach(() => {
   vi.unstubAllGlobals();
-  fs.rmSync(dir, { recursive: true, force: true });
-  delete process.env.GITEE_TOKEN;
+  vi.unstubAllEnvs();
+  for (const file of fs.readdirSync(dir)) fs.unlinkSync(path.join(dir, file));
+  fs.rmdirSync(dir);
 });
 
-describe("compareVersions", () => {
-  it("按数字比较，不按字典序", () => {
+function gitee({
+  uploadStatus = 201, readStatus = 200, uploadedName = "latest.json", corruptOnUpload = false,
+  manifests = new Map([[9, current]]), failDeleteOnce = false,
+}: {
+  uploadStatus?: number; readStatus?: number; uploadedName?: string; corruptOnUpload?: boolean;
+  manifests?: Map<number, Buffer>; failDeleteOnce?: boolean;
+} = {}) {
+  const calls: string[] = [];
+  const names = new Map<number, string>();
+  let activeId = 9;
+  vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+    const url = new URL(input);
+    const route = url.pathname;
+    const method = init?.method ?? "GET";
+    calls.push(`${method} ${route}`);
+    if (method === "GET" && route === publicManifest) return new Response(new Uint8Array(manifests.get(activeId)!));
+    if (method === "GET" && route.endsWith("/attach_files")) {
+      return Response.json([...manifests.keys()].map((id) => ({ id, name: names.get(id) ?? "latest.json" })));
+    }
+    const match = route.match(/\/attach_files\/(\d+)(\/download)?$/);
+    const id = Number(match?.[1]);
+    if (method === "GET" && match?.[2]) {
+      return readStatus === 200 ? new Response(new Uint8Array(manifests.get(id)!)) : new Response(null, { status: readStatus });
+    }
+    if (method === "POST" && route.endsWith("/attach_files")) {
+      if (uploadStatus !== 201) return new Response("上传暂不可用", { status: uploadStatus });
+      const file = (init?.body as FormData).get("file") as File;
+      expect(file.name).toBe("latest.json");
+      manifests.set(10, corruptOnUpload ? current : Buffer.from(await file.arrayBuffer()));
+      names.set(10, uploadedName);
+      return Response.json({ id: 10, name: uploadedName }, { status: 201 });
+    }
+    if (method === "DELETE" && match) {
+      if (failDeleteOnce) {
+        failDeleteOnce = false;
+        return new Response("删除暂不可用", { status: 503 });
+      }
+      manifests.delete(id);
+      if (activeId === id) activeId = [...manifests.keys()][0]!;
+      return new Response(null, { status: 204 });
+    }
+    throw new Error(`Unexpected ${method} ${route}`);
+  });
+  return { calls, manifests };
+}
+
+describe("Gitee 更新清单", () => {
+  it("按数字比较，并在降级前停止", async () => {
     expect(compareVersions("2.4.10", "2.4.9")).toBe(1);
-    expect(compareVersions("2.4.9", "2.4.10")).toBe(-1);
-    expect(compareVersions("2.4.7", "2.4.7")).toBe(0);
-    expect(compareVersions("2.5.0", "2.4.99")).toBe(1);
+    const server = gitee({ manifests: new Map([[9, manifestBytes("2.5.0")]]) });
+    await expect(replaceManifest({ id: 1 }, candidate)).rejects.toThrow(/版本会倒退/);
+    expect(server.calls.every((call) => call.startsWith("GET"))).toBe(true);
+  });
+
+  it("线上清单读不到或结构不合法时保留旧附件", async () => {
+    const unavailable = gitee({ readStatus: 503 });
+    await expect(replaceManifest({ id: 1 }, candidate)).rejects.toThrow(/读取失败/);
+    expect(unavailable.calls.every((call) => call.startsWith("GET"))).toBe(true);
+    const malformed = gitee({ manifests: new Map([[9, manifestBytes("2.4.7", "old", { platforms: {} })]]) });
+    await expect(replaceManifest({ id: 1 }, candidate)).rejects.toThrow(/线上更新清单缺少有效/);
+    expect(malformed.calls.every((call) => call.startsWith("GET"))).toBe(true);
+  });
+
+  it.each([409, 503])("新清单上传返回 %s 时，已发布的清单保持可下载", async (uploadStatus) => {
+    const server = gitee({ uploadStatus });
+    await expect(replaceManifest({ id: 1 }, candidate)).rejects.toThrow(`HTTP ${uploadStatus}`);
+    expect(server.manifests.get(9)).toEqual(current);
+    expect(server.calls.some((call) => call.startsWith("DELETE"))).toBe(false);
+  });
+
+  it("同名附件被改名或回读不一致时保留旧清单", async () => {
+    for (const options of [{ uploadedName: "latest_1.json" }, { corruptOnUpload: true }]) {
+      const server = gitee(options);
+      await expect(replaceManifest({ id: 1 }, candidate)).rejects.toThrow(/保留旧清单/);
+      expect(server.manifests.get(9)).toEqual(current);
+      expect(server.calls.some((call) => call.startsWith("DELETE"))).toBe(false);
+    }
+  });
+
+  it("先按 ID 回读新清单，之后才删除旧件，并验证客户端使用的 URL", async () => {
+    const server = gitee({ manifests: new Map([[9, manifestBytes("2.5.0")]]) });
+    await replaceManifest({ id: 1 }, candidate, { allowDowngrade: true });
+    expect([...server.manifests.entries()]).toEqual([[10, candidate.bytes]]);
+    const verified = server.calls.findIndex((call) => call.endsWith("/attach_files/10/download"));
+    const deleted = server.calls.findIndex((call) => call.startsWith("DELETE"));
+    expect(verified).toBeGreaterThan(0);
+    expect(deleted).toBeGreaterThan(verified);
+    expect(server.calls.at(-1)).toBe(`GET ${publicManifest}`);
+  });
+
+  it("删除旧附件失败后可重试，复用已验证的新附件", async () => {
+    const server = gitee({ failDeleteOnce: true });
+    await expect(replaceManifest({ id: 1 }, candidate)).rejects.toThrow(/删除旧附件/);
+    expect(server.manifests.get(9)).toEqual(current);
+    expect(server.manifests.get(10)).toEqual(candidate.bytes);
+    await replaceManifest({ id: 1 }, candidate);
+    expect(server.calls.filter((call) => call.startsWith("POST"))).toHaveLength(1);
+    expect([...server.manifests.entries()]).toEqual([[10, candidate.bytes]]);
+  });
+
+  it("清单结构错误或版本和标签不符时，不发任何发布请求", async () => {
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    const missingPlatform = writeTemp("latest.json", manifestBytes("2.4.8", "sig", { platforms: {} }));
+    await expect(main(["v2.4.8", "--updater", missingPlatform])).rejects.toThrow(/缺少有效/);
+    const wrongVersion = writeTemp("latest.json", candidate.bytes);
+    await expect(main(["v2.4.7", "--updater", wrongVersion])).rejects.toThrow(/发布标签不一致/);
+    const wrongDate = writeTemp("latest.json", manifestBytes("2.4.8", "sig", { pub_date: "2026-11-25" }));
+    await expect(main(["v2.4.8", "--updater", wrongDate])).rejects.toThrow(/说明字段格式无效/);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("已公开安装包和清单的签名不一致时，连 updater 发行版也不打开", async () => {
+    const fetch = vi.fn(async (url: string) => new Response(url.endsWith(".sig") ? "wrong" : "installer"));
+    vi.stubGlobal("fetch", fetch);
+    await expect(main(["v2.4.8", "--updater", writeTemp("latest.json", candidate.bytes)])).rejects.toThrow(/签名附件不一致/);
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([candidate.url, `${candidate.url}.sig`]);
   });
 });
 
-describe("replaceManifest", () => {
-  it("线上清单读不到时直接失败，且不发出删除请求", async () => {
-    vi.stubGlobal("fetch", async (input: string | URL, init?: { method?: string }) => {
-      calls.push(`${init?.method ?? "GET"} ${String(input)}`);
-      // 只有清单的下载地址返回 503，模拟对象存储抖动
-      return new Response("", { status: 503 });
-    });
-
-    const release = releaseWith([manifestAsset()]);
-    const file = writeTemp("latest.json", JSON.stringify({ version: "2.4.8", platforms: {} }));
-
-    await expect(replaceManifest(release, file)).rejects.toThrow(/读取失败/);
-    expect(calls.some((call) => call.startsWith("DELETE"))).toBe(false);
-    // 附件列表不能被改动
-    expect(release.assets).toHaveLength(1);
+describe("安装包附件", () => {
+  it.each([
+    { remote: "BUILD-AAAA", error: null },
+    { remote: "BUILD-BBBB", error: /内容和本次构建不同/ },
+    { remote: null, error: /读取失败/ },
+  ])("同名附件 remote=$remote 时根据内容决定是否可复用", async ({ remote, error }) => {
+    const fetch = vi.fn(async () => new Response(remote, { status: remote ? 200 : 503 }));
+    vi.stubGlobal("fetch", fetch);
+    const file = writeTemp("setup.exe", Buffer.from("BUILD-AAAA"));
+    const work = attach({ id: 1, assets: [{ name: "setup.exe", browser_download_url: "https://example.com/setup.exe" }] }, file);
+    if (error) await expect(work).rejects.toThrow(error);
+    else await expect(work).resolves.toBeUndefined();
+    expect(fetch).toHaveBeenCalledOnce();
   });
 
-  it("清单内容不是合法 JSON 时拒绝覆盖", async () => {
-    vi.stubGlobal("fetch", async (input: string | URL, init?: { method?: string }) => {
-      calls.push(`${init?.method ?? "GET"} ${String(input)}`);
-      return new Response("<html>login</html>", { status: 200 });
-    });
-
-    const release = releaseWith([manifestAsset()]);
-    const file = writeTemp("latest.json", JSON.stringify({ version: "2.4.8", platforms: {} }));
-
-    await expect(replaceManifest(release, file)).rejects.toThrow(/不是合法 JSON/);
-    expect(calls.some((call) => call.startsWith("DELETE"))).toBe(false);
-  });
-
-  it("线上版本更高时拒绝降级", async () => {
-    vi.stubGlobal("fetch", async (input: string | URL, init?: { method?: string }) => {
-      calls.push(`${init?.method ?? "GET"} ${String(input)}`);
-      return new Response(JSON.stringify({ version: "2.5.0", platforms: {} }), { status: 200 });
-    });
-
-    const release = releaseWith([manifestAsset()]);
-    const file = writeTemp("latest.json", JSON.stringify({ version: "2.4.8", platforms: {} }));
-
-    await expect(replaceManifest(release, file)).rejects.toThrow(/版本会倒退/);
-    expect(calls.some((call) => call.startsWith("DELETE"))).toBe(false);
-  });
-
-  it("显式允许时才放过降级", async () => {
-    vi.stubGlobal("fetch", async (input: string | URL, init?: { method?: string }) => {
-      calls.push(`${init?.method ?? "GET"} ${String(input)}`);
-      if (init?.method === "DELETE") return new Response(null, { status: 204 });
-      if (init?.method === "POST") return new Response("{}", { status: 201 });
-      return new Response(JSON.stringify({ version: "2.5.0", platforms: {} }), { status: 200 });
-    });
-
-    const release = releaseWith([manifestAsset()]);
-    const file = writeTemp("latest.json", JSON.stringify({ version: "2.4.8", platforms: {} }));
-
-    await expect(replaceManifest(release, file, { allowDowngrade: true })).resolves.toBeUndefined();
-    expect(calls.some((call) => call.startsWith("DELETE"))).toBe(true);
-  });
-});
-
-describe("attach", () => {
-  it("同名附件等长但内容不同必须拒绝（只比大小会漏）", async () => {
-    const local = Buffer.from("BUILD-AAAA-111");
-    const online = Buffer.from("BUILD-BBBB-222"); // 同长度、不同内容
-    expect(local.length).toBe(online.length);
-
-    vi.stubGlobal("fetch", async () => new Response(new Uint8Array(online), { status: 200 }));
-    const release = releaseWith([{ id: 3, name: "setup.exe", browser_download_url: "https://example.com/setup.exe" }]);
-    const file = writeTemp("setup.exe", local);
-
-    await expect(attach(release, file)).rejects.toThrow(/内容和本次构建不同/);
-  });
-
-  it("内容完全一致时幂等跳过，不重复上传", async () => {
-    const same = Buffer.from("SAME-BUILD");
-    vi.stubGlobal("fetch", async (input: string | URL, init?: { method?: string }) => {
-      calls.push(`${init?.method ?? "GET"} ${String(input)}`);
-      if (init?.method === "POST") return new Response("{}", { status: 201 });
-      return new Response(new Uint8Array(same), { status: 200 });
-    });
-
-    const release = releaseWith([{ id: 3, name: "setup.exe", browser_download_url: "https://example.com/setup.exe" }]);
-    const file = writeTemp("setup.exe", same);
-
-    await expect(attach(release, file)).resolves.toBeUndefined();
-    expect(calls.some((call) => call.startsWith("POST"))).toBe(false);
-  });
-
-  it("线上附件读不到时不猜，直接失败", async () => {
-    vi.stubGlobal("fetch", async () => new Response("", { status: 503 }));
-    const release = releaseWith([{ id: 3, name: "setup.exe", browser_download_url: "https://example.com/setup.exe" }]);
-    const file = writeTemp("setup.exe", Buffer.from("x"));
-
-    await expect(attach(release, file)).rejects.toThrow(/读取失败/);
-  });
-
-  it("清单类附件允许覆盖（immutable: false）", async () => {
-    vi.stubGlobal("fetch", async (input: string | URL, init?: { method?: string }) => {
-      calls.push(`${init?.method ?? "GET"} ${String(input)}`);
-      if (init?.method === "DELETE") return new Response(null, { status: 204 });
-      if (init?.method === "POST") return new Response("{}", { status: 201 });
-      return new Response(new Uint8Array(Buffer.from("OLD")), { status: 200 });
-    });
-
-    const release = releaseWith([manifestAsset()]);
-    const file = writeTemp("latest.json", JSON.stringify({ version: "2.4.8" }));
-
-    await expect(attach(release, file, { immutable: false })).resolves.toBeUndefined();
-    expect(calls.some((call) => call.startsWith("DELETE"))).toBe(true);
-    expect(calls.some((call) => call.startsWith("POST"))).toBe(true);
+  it("检查 minisign 签名和受保护的版本注释", () => {
+    const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+    const keyId = Buffer.from("fixture1");
+    const encode = (text: string) => Buffer.from(text).toString("base64");
+    const publicBytes = Buffer.concat([Buffer.from("Ed"), keyId, publicKey.export({ type: "spki", format: "der" }).subarray(-32)]);
+    const pubkey = encode(`untrusted comment: fixture\n${publicBytes.toString("base64")}\n`);
+    const installer = Buffer.from("installer");
+    const comment = "timestamp:1700000000\tversion:2.4.8";
+    const detached = sign(null, createHash("blake2b512").update(installer).digest(), privateKey);
+    const sigBytes = Buffer.concat([Buffer.from("ED"), keyId, detached]);
+    const global = sign(null, Buffer.concat([detached, Buffer.from(comment)]), privateKey);
+    const signature = encode(`untrusted comment: fixture\n${sigBytes.toString("base64")}\ntrusted comment: ${comment}\n${global.toString("base64")}\n`);
+    const manifest = parseManifest(manifestBytes("2.4.8", signature), "测试清单");
+    expect(() => verifyBundle(manifest, installer, Buffer.from(signature), pubkey)).not.toThrow();
+    expect(() => verifyBundle(manifest, Buffer.from("Installer"), Buffer.from(signature), pubkey)).toThrow(/未通过品牌公钥验签/);
+    expect(() => verifyBundle({ ...manifest, version: "2.4.9" }, installer, Buffer.from(signature), pubkey)).toThrow(/版本与清单不一致/);
   });
 });
