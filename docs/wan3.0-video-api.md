@@ -139,7 +139,7 @@
 | `first-last-frame` | 首尾帧生视频  | `first_frame` + `last_frame`         | 是             | 第 1 张首帧、第 2 张尾帧                           |
 | `reference`        | 参考生视频   | 最多 10 张 `reference_image`，可搭配参考视频/音频 | 是（受 30s 规则约束） | 提示词里用 `@` 引用素材；**带参考视频时输出时长 ≤ 30 − 输入时长** |
 | `video-edit`       | 视频编辑    | 1 段 `reference_video`                | **否**         | 不发 `duration`                             |
-| `video-extend`     | 视频延长    | 1 段 `reference_video`                | 是             | 输入+输出总时长 ≤30s                             |
+| `video-extend`     | 视频延长    | 1 段 `reference_video`                | 是             | 输入+输出总时长 ≤30s；`duration` 指新增还是总长**官方未定义** |
 | `file-to-video`    | 参考文件生视频 | 1 个 `file` / `link`                  | 是             | `prompt_extend` 强制 `true`                 |
 
 模式清单真相在 `src/shared/video-modes.ts` 的 `WAN_MODE_SPECS` 与  
@@ -218,6 +218,7 @@ Authorization: Bearer <key>
 | 进度       | `progress`（顶层或 `output/data/result` 内），clamp 到 0–99                                                             |
 | 失败原因     | 万相放在 `output.code` + `output.message`，拼成 `code: message`；也兼容 `error.message` / 顶层 `message`                     |
 | 视频结果 URL | `output.video_url` 等候选字段（递归提取）                                                                                  |
+| 时长回执（官方口径） | `usage.duration` = **总时长**（有视频输入时 = 输入 + 输出）；`usage.output_video_duration` = 输出片长；`usage.input_video_duration` = 输入片长。判断「`duration` 到底指哪段」就看这三个数 |
 
 典型轮询响应：
 
