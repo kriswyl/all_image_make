@@ -7,6 +7,7 @@ import { useBoard } from "../src/client/board/useBoard";
 import { BoardCanvas } from "../src/client/board/BoardCanvas";
 import { BoardWorkspace } from "../src/client/board/BoardWorkspace";
 import { useBoardDocument } from "../src/client/board/useBoardDocument";
+import { WorkspaceSurface } from "../src/client/WorkspaceSurface";
 import { createEmptyBoardDoc, DEFAULT_BOARD_VIEWPORT, directUpstreamImages, type BoardView } from "../src/shared/board";
 import type { Asset, Task } from "../src/shared/types";
 
@@ -359,6 +360,77 @@ it("图组可展开并切换主图，收起后沿用原节点的下游连线", a
     act(() => host.querySelector<HTMLButtonElement>('[aria-label="收起图片结果"]')!.click());
     expect(host.querySelector('[data-board-node-id="alternate"]')).toBeNull();
     expect(host.querySelector('[data-board-node-id="primary"] img')?.getAttribute("src")).toContain("/second.png");
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("画布在同一帧累积触控板捏合，保持光标锚点并按最终视口保存", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  const initial = board("zoom");
+  initial.viewport = { x: 30, y: 15, scale: 1 };
+  vi.spyOn(api, "board").mockResolvedValue(initial);
+  const saveViewport = vi.spyOn(api, "saveBoardViewport").mockResolvedValue(initial);
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const noop = () => {};
+  const assets = new Map<string, Asset>();
+  let state!: ReturnType<typeof useBoard>;
+  function Harness({ active }: { active: boolean }) {
+    state = useBoard(initial.id, noop);
+    return <WorkspaceSurface view="board" active={active}>
+      <BoardCanvas board={state} assets={assets} onPickImage={noop} onUploadMediaIntoNode={noop}
+        onUploadFiles={noop} onPreviewAsset={noop} onDeleteNode={noop} onCompareVersions={noop}
+        onExtractFrame={noop} renderNodeSettings={() => null} />
+    </WorkspaceSurface>;
+  }
+  const wheel = (deltaY: number, ctrlKey: boolean, deltaMode: number = WheelEvent.DOM_DELTA_PIXEL) =>
+    new WheelEvent("wheel", { bubbles: true, cancelable: true, clientX: 320, clientY: 250, deltaY, deltaMode, ctrlKey });
+  const webkitGesture = (type: string, scale: number) => Object.assign(new Event(type, { bubbles: true, cancelable: true }), {
+    clientX: 320, clientY: 250, scale,
+  });
+  try {
+    await act(async () => root.render(<Harness active />));
+    const canvas = host.querySelector<HTMLElement>(".board-canvas")!;
+    vi.spyOn(canvas, "getBoundingClientRect").mockReturnValue(new DOMRect(20, 50, 800, 600));
+    const first = wheel(-100 * Math.log(1.1), true);
+    act(() => {
+      canvas.dispatchEvent(first);
+      canvas.dispatchEvent(wheel(-100 * Math.log(1.1), true));
+    });
+    expect(first.defaultPrevented).toBe(true);
+    expect(state.viewport).toEqual(initial.viewport);
+    act(() => vi.advanceTimersByTime(17));
+    expect(state.viewport.scale).toBeCloseTo(1.21);
+    expect((300 - state.viewport.x) / state.viewport.scale).toBeCloseTo(270);
+    expect((200 - state.viewport.y) / state.viewport.scale).toBeCloseTo(185);
+
+    act(() => canvas.dispatchEvent(wheel(3, false, WheelEvent.DOM_DELTA_LINE)));
+    act(() => vi.advanceTimersByTime(17));
+    const afterWheel = 1.21 * Math.exp(-48 * 0.0012);
+    expect(state.viewport.scale).toBeCloseTo(afterWheel);
+
+    act(() => {
+      canvas.dispatchEvent(webkitGesture("gesturestart", 1));
+      canvas.dispatchEvent(webkitGesture("gesturechange", 1.1));
+      canvas.dispatchEvent(webkitGesture("gesturechange", 1.2));
+      canvas.dispatchEvent(webkitGesture("gestureend", 1.2));
+      vi.advanceTimersByTime(17);
+    });
+    expect(state.viewport.scale).toBeCloseTo(afterWheel * 1.2);
+    act(() => canvas.dispatchEvent(new KeyboardEvent("keydown", { key: "-", bubbles: true, cancelable: true })));
+    expect(state.viewport.scale).toBeCloseTo(afterWheel * 1.2 / 1.18);
+    await act(async () => vi.advanceTimersByTimeAsync(630));
+    expect(saveViewport).toHaveBeenCalledExactlyOnceWith(initial.id, state.viewport);
+
+    act(() => canvas.dispatchEvent(wheel(-10, true)));
+    act(() => root.render(<Harness active={false} />));
+    act(() => vi.advanceTimersByTime(17));
+    expect(state.viewport.scale).toBeCloseTo(afterWheel * 1.2 / 1.18);
   } finally {
     act(() => root.unmount());
     host.remove();

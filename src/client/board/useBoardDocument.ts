@@ -334,11 +334,14 @@ export function useBoardDocument(boardId: string | null, onToast: Toast) {
     }, SELECTION_DEBOUNCE_MS);
   }, []);
 
-  const setViewport = useCallback((next: BoardViewport) => {
+  const setViewport = useCallback((update: BoardViewport | ((current: BoardViewport) => BoardViewport)) => {
+    const current = viewportRef.current;
+    const next = typeof update === "function" ? update(current) : update;
+    if (next.x === current.x && next.y === current.y && next.scale === current.scale) return;
     viewportRef.current = next;
     setViewportState(next);
-    const boardId = boardIdRef.current;
-    if (!boardId) return;
+    const boardId = viewRef.current?.id;
+    if (!boardId || boardId !== boardIdRef.current) return;
     if (viewportTimerRef.current) window.clearTimeout(viewportTimerRef.current);
     viewportTimerRef.current = window.setTimeout(() => {
       viewportTimerRef.current = null;

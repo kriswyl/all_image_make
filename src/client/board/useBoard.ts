@@ -98,7 +98,7 @@ export interface UseBoardResult {
   /** 合并 Agent 的增量；版本对不上 / 有本地未保存改动时返回 false，调用方应 reload */
   applyDelta: (delta: BoardDelta) => boolean;
   setSelection: (ids: string[]) => void;
-  setViewport: (viewport: BoardViewport) => void;
+  setViewport: ReturnType<typeof useBoardDocument>["setViewport"];
   addNode: (type: BoardNodeType, position: { x: number; y: number }) => BoardNode | null;
   addImageNode: (asset: Asset, position?: { x: number; y: number }, title?: string, referenceTargetId?: string) => BoardNode | null;
   updateNode: (nodeId: string, patch: Partial<BoardNode>) => void;

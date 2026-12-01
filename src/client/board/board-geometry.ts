@@ -1,4 +1,4 @@
-import type { BoardEdge, BoardNode } from "../../shared/board";
+import type { BoardEdge, BoardNode, BoardViewport } from "../../shared/board";
 
 /** 画布视口、节点包围盒与连线的纯计算。 */
 export const MIN_SCALE = 0.05;
@@ -6,6 +6,13 @@ export const MAX_SCALE = 3;
 
 export function clampScale(value: number) {
   return Math.min(MAX_SCALE, Math.max(MIN_SCALE, value));
+}
+
+export function zoomBoardViewport(viewport: BoardViewport, factor: number, x: number, y: number): BoardViewport {
+  const scale = clampScale(viewport.scale * factor);
+  if (scale === viewport.scale) return viewport;
+  const ratio = scale / viewport.scale;
+  return { scale, x: x - (x - viewport.x) * ratio, y: y - (y - viewport.y) * ratio };
 }
 
 export interface ImageDimensions { width: number; height: number }

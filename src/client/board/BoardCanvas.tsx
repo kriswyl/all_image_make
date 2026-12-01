@@ -23,7 +23,7 @@ import type { BoardConfigModelSummary } from "./board-models";
 import { BoardMinimap } from "./BoardMinimap";
 import { useBoardMinimap } from "./useBoardMinimap";
 import { useWorkspaceActive } from "../WorkspaceSurface";
-import { boardFitViewport, clampScale, edgePath, edgeClass, fitBoardImageSize, rectsIntersect, nodesBounds, type ImageDimensions } from "./board-geometry";
+import { boardFitViewport, clampScale, edgePath, edgeClass, fitBoardImageSize, rectsIntersect, nodesBounds, zoomBoardViewport, type ImageDimensions } from "./board-geometry";
 
 interface PositionPatch {
   x?: number;
@@ -147,7 +147,7 @@ export function BoardCanvas({
 
   const view = board.view;
   const doc = view?.doc ?? null;
-  const viewport = board.viewport;
+  const { viewport, setViewport } = board;
   const readImageDimensions = useCallback((assetId: string, width: number, height: number) => {
     if (width <= 0 || height <= 0) return;
     setImageDimensions((current) => current[assetId]?.width === width && current[assetId]?.height === height
@@ -361,41 +361,76 @@ export function BoardCanvas({
     return toWorld(rect.left + rect.width / 2, rect.top + rect.height / 2);
   }, [toWorld]);
 
-  // 原生 wheel 监听：React 的 onWheel 在部分内核上是 passive 的，拦不住页面滚动
-  useEffect(() => {
+  // 用非 passive 监听接管画布上的缩放，并在下一帧合并高频手势。
+  useLayoutEffect(() => {
     const element = containerRef.current;
-    if (!element) return;
-    const onWheel = (event: WheelEvent) => {
-      if (event.target instanceof Element && event.target.closest(".board-node-settings")) return;
-      event.preventDefault();
-      const rect = element.getBoundingClientRect();
-      const px = event.clientX - rect.left;
-      const py = event.clientY - rect.top;
-      const ratio = Math.exp(-event.deltaY * 0.0012);
-      const nextScale = clampScale(viewport.scale * ratio);
-      const scaleRatio = nextScale / viewport.scale;
-      board.setViewport({
-        scale: nextScale,
-        x: px - (px - viewport.x) * scaleRatio,
-        y: py - (py - viewport.y) * scaleRatio,
+    if (!workspaceActive || !view?.id || !element) return;
+    const pending: Array<{ factor: number; clientX: number; clientY: number }> = [];
+    let frame: number | null = null;
+    let gestureScale: number | null = null;
+    const scheduleZoom = (factor: number, clientX: number, clientY: number) => {
+      if (!Number.isFinite(factor) || factor <= 0 || factor === 1) return;
+      pending.push({ factor, clientX, clientY });
+      if (frame !== null) return;
+      frame = requestAnimationFrame(() => {
+        frame = null;
+        const rect = element.getBoundingClientRect();
+        const changes = pending.splice(0);
+        setViewport(current => changes.reduce((next, change) => zoomBoardViewport(next, change.factor,
+          Number.isFinite(change.clientX) ? change.clientX - rect.left : rect.width / 2,
+          Number.isFinite(change.clientY) ? change.clientY - rect.top : rect.height / 2), current));
       });
     };
+    const acceptsZoom = (event: Event) => !event.defaultPrevented && !(event.target instanceof Element
+      && event.target.closest(".board-node-settings, .board-context-menu, .board-add-menu, input, textarea, select, [contenteditable='true']"));
+    const onWheel = (event: WheelEvent) => {
+      if (!acceptsZoom(event) || event.deltaY === 0) return;
+      event.preventDefault();
+      if (gestureScale !== null && event.ctrlKey) return;
+      const mode = event.deltaMode;
+      const unit = mode === WheelEvent.DOM_DELTA_LINE ? 16 : mode === WheelEvent.DOM_DELTA_PAGE ? element.clientHeight : 1;
+      const pixels = event.deltaY * unit;
+      // Chromium 将触控板捏合编码为 Ctrl + wheel，deltaY 是缩放比的对数。
+      const factor = event.ctrlKey
+        ? Math.exp(Math.max(-0.24, Math.min(0.24, -pixels / 100)))
+        : Math.exp(-pixels * 0.0012);
+      scheduleZoom(factor, event.clientX, event.clientY);
+    };
+    const onGestureStart = (event: Event) => {
+      if (!acceptsZoom(event)) return;
+      event.preventDefault();
+      gestureScale = 1;
+    };
+    const onGestureChange = (event: Event) => {
+      if (gestureScale === null) return;
+      event.preventDefault();
+      const { scale, clientX, clientY } = event as Event & { scale: number; clientX: number; clientY: number };
+      if (!Number.isFinite(scale) || scale <= 0) return;
+      scheduleZoom(scale / gestureScale, clientX, clientY);
+      gestureScale = scale;
+    };
+    const onGestureEnd = (event: Event) => {
+      if (gestureScale === null) return;
+      event.preventDefault();
+      gestureScale = null;
+    };
     element.addEventListener("wheel", onWheel, { passive: false });
-    return () => element.removeEventListener("wheel", onWheel);
-  }, [board, viewport]);
+    element.addEventListener("gesturestart", onGestureStart, { passive: false });
+    element.addEventListener("gesturechange", onGestureChange, { passive: false });
+    element.addEventListener("gestureend", onGestureEnd, { passive: false });
+    return () => {
+      if (frame !== null) cancelAnimationFrame(frame);
+      element.removeEventListener("wheel", onWheel);
+      element.removeEventListener("gesturestart", onGestureStart);
+      element.removeEventListener("gesturechange", onGestureChange);
+      element.removeEventListener("gestureend", onGestureEnd);
+    };
+  }, [setViewport, view?.id, workspaceActive]);
 
   const zoomBy = useCallback((factor: number) => {
     const rect = containerRef.current?.getBoundingClientRect();
-    const px = (rect?.width ?? 0) / 2;
-    const py = (rect?.height ?? 0) / 2;
-    const nextScale = clampScale(viewport.scale * factor);
-    const scaleRatio = nextScale / viewport.scale;
-    board.setViewport({
-      scale: nextScale,
-      x: px - (px - viewport.x) * scaleRatio,
-      y: py - (py - viewport.y) * scaleRatio,
-    });
-  }, [board, viewport]);
+    if (rect) setViewport(current => zoomBoardViewport(current, factor, rect.width / 2, rect.height / 2));
+  }, [setViewport]);
 
   const removeSelected = useCallback(() => {
     if (selectedEdgeId) {
@@ -444,6 +479,12 @@ export function BoardCanvas({
         && event.target.closest(".navigation-rail, .context-sidebar, .titlebar, .sidebar-conv-menu"))) return;
       if (event.key !== "Escape" && event.target instanceof HTMLElement
         && event.target.closest(".board-topbar, .board-selection-tools, .board-node-settings, .board-composer-popover, .vstudio-mention-panel, .board-video-node-menu, .model-picker-menu, .style-preset-dialog")) return;
+      if (view?.id && !event.ctrlKey && !event.metaKey && !event.altKey
+        && (event.key === "+" || event.key === "=" || event.key === "-")) {
+        event.preventDefault();
+        zoomBy(event.key === "-" ? 1 / 1.18 : 1.18);
+        return;
+      }
       if (event.code === "Space") {
         event.preventDefault();
         spacePressedRef.current = true;
@@ -526,7 +567,7 @@ export function BoardCanvas({
       window.removeEventListener("keyup", onKeyUp);
       window.removeEventListener("blur", onBlur);
     };
-  }, [workspaceActive, board, copySelection, pasteClipboard, removeSelected, visibleNodes]);
+  }, [workspaceActive, board, copySelection, pasteClipboard, removeSelected, view?.id, visibleNodes, zoomBy]);
 
   // 从系统剪贴板粘图片：上传成素材并直接落成节点，位置放在当前视口中心
   useEffect(() => {
@@ -1345,11 +1386,11 @@ export function BoardCanvas({
       ) : null}
 
       <div className="board-canvas-controls" onPointerDown={(event) => event.stopPropagation()}>
-        <button type="button" title="缩小" aria-label="缩小" onClick={() => zoomBy(1 / 1.18)}>
+        <button type="button" title="缩小（−）" aria-label="缩小" aria-keyshortcuts="-" onClick={() => zoomBy(1 / 1.18)}>
           <ZoomOut size={14} />
         </button>
         <span>{Math.round(viewport.scale * 100)}%</span>
-        <button type="button" title="放大" aria-label="放大" onClick={() => zoomBy(1.18)}>
+        <button type="button" title="放大（+）" aria-label="放大" onClick={() => zoomBy(1.18)}>
           <ZoomIn size={14} />
         </button>
         <button type="button" title="适应窗口" aria-label="适应窗口" onClick={fit}>
