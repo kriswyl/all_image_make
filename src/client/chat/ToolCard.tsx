@@ -1,3 +1,4 @@
+import "./tool-card.css";
 /**
  * 工具调用卡片（AGENT_PLAN.md §14 的 `plan` / `progress` / `message` 三个事件都落在这张卡上）。
  *
@@ -9,6 +10,7 @@ import { LoadingIndicator } from "../ui/LoadingIndicator";
 import { AlertCircle, CheckCircle2, ChevronDown, Clapperboard, Download, Eye, FileDown, FileText, Film, History as HistoryIcon, Image as ImageIcon, Layers, LayoutGrid, Maximize2, Mic, Music, Search, SlidersHorizontal, Sparkles, Wand2 } from "lucide-react";
 import { useState } from "react";
 import { api, isTauriRuntime } from "../api";
+import { ChatThumbnail } from "./ChatThumbnail";
 import { StoryboardReview } from "./StoryboardReview";
 import { WpsPreview } from "./WpsPreview";
 import { PresentationFileReport } from "./PresentationFileReport";
@@ -135,7 +137,7 @@ function resultDetail(tool: AgentToolName, result: ToolResult | null) {
 
 export function ToolCard({
   message,
-  result,
+  result: pairedResult,
   progress,
   stale = false,
   assets = [],
@@ -170,10 +172,12 @@ export function ToolCard({
   const [wpsOpen, setWpsOpen] = useState(false);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [mjBusy, setMjBusy] = useState(false);
+  const result = pairedResult ?? (message.role === "tool" ? message : null);
   const tool = message.toolName ?? "reply";
   const webTool = isChatWebTool(tool);
+  const capabilitySearch = tool === "capability_search";
   const Icon = TOOL_ICONS[tool] ?? Sparkles;
-  const payload = result?.toolResult ?? (tool === "media_review" || webTool ? message.toolResult : null);
+  const payload = result?.toolResult ?? (tool === "media_review" || webTool || capabilitySearch ? message.toolResult : null);
   const [resumingQuery, setResumingQuery] = useState(false);
   const pausedTaskId = payload?.error === "VIDEO_TIMEOUT" ? result?.taskId : null;
   const querying = resumingQuery || Boolean(pausedTaskId && progress?.status === "running");
@@ -209,7 +213,7 @@ export function ToolCard({
   const workspaceImageReview = result?.toolResult?.data?.workspaceImageReview as WorkspaceImageReview | undefined;
   const nativeArgLabels: Record<string, string> = { fileId: "文件 ID", to: "目标格式", kind: "文件类型", name: "文件名", offset: "起始位置", limit: "读取行数", steps: "步骤数", page: "页码" };
   const nativeArgs = nativeTool ? Object.entries(args).filter(([key, value]) => key in nativeArgLabels && (typeof value === "string" || typeof value === "number")) : [];
-  const prompt = typeof args.prompt === "string" ? args.prompt : null;
+  const prompt = typeof args.prompt === "string" ? args.prompt.trim() : "";
   // set_canvas 的 assetId 是「切到哪张」，一样值得点开看一眼
   const assetId = result?.assetId ?? null;
   /**
@@ -226,6 +230,12 @@ export function ToolCard({
     ? produced.mimeType.startsWith("audio/")
     : payload?.mimeType?.startsWith("audio/") ?? false;
   const resultAssetIds = payload?.assetIds?.length ? payload.assetIds : assetId ? [assetId] : [];
+  const imageTask = tool === "generate_image" || tool === "edit_image";
+  const resultTaskId = result?.taskId ?? payload?.taskId ?? produced?.taskId;
+  const imageResultIds = imageTask && resultTaskId ? [...new Set([
+    ...resultAssetIds,
+    ...assets.filter(({ asset }) => asset.taskId === resultTaskId && asset.mimeType.startsWith("image/")).map(({ asset }) => asset.id),
+  ])] : resultAssetIds;
   const mjButtons = midjourneyUsableButtons(
     Array.isArray(payload?.data?.midjourneyButtons)
       ? payload.data.midjourneyButtons as MidjourneyButton[]
@@ -296,42 +306,56 @@ export function ToolCard({
    * 胶囊上那一小串参数：优先写提示词，没有提示词就写这次动了哪张画布。
    * 压成单行——胶囊是一行高的东西，多行会把「他说了什么」挤没。
    */
-  const pillArg = (prompt
-    ?? (webTool && typeof args.query === "string" ? args.query : null)
-    ?? (typeof args.assetId === "string" ? assetRef(args.assetId) : null)
-    // 无限画布工具的 result.content 就是整段总结，放进胶囊会和下面正文重复两遍
-    ?? (tool.startsWith("board_") ? "" : result?.content)
-    ?? "").replace(/\s+/g, " ").trim();
+  const interruption = tool === "media_review" ? "视频概述已中断。"
+    : message.errorMessage?.trim() || "这一轮被中断了，没有拿到结果；请先检查已生成的文件，再决定是否重试。";
+  const resultText = orphaned ? interruption
+    : result?.content?.trim() || payload?.summary?.trim() || (failed ? result?.errorMessage?.trim() : undefined);
+  const assistantText = message.role === "assistant" ? message.content?.trim() : undefined;
+  const hasWebDetails = Boolean(webEvidence && (!failed || webEvidence.attempts.length || webEvidence.sources.length));
+  const hasDetailActions = Boolean((assetId && onPreview) || produced || result?.taskId);
+  const hasDetailBody = hasWebDetails || Boolean(prompt) || nativeArgs.length > 0 || detail.length > 0 || hasDetailActions;
+  const capabilityData = capabilitySearch ? payload?.data?.capabilitySearch : undefined;
+  const activated = capabilityData && typeof capabilityData === "object" && "activated" in capabilityData ? capabilityData.activated : undefined;
+  const capabilityStatus = failed ? "查找失败" : Array.isArray(activated) ? `已开启 ${activated.length} 个能力` : "查找完成";
+  const canExpand = Boolean(resultText) || hasDetailBody;
+  const pillArg = (capabilitySearch
+    ? isPending || orphaned ? "" : capabilityStatus
+    : (open ? "" : prompt)
+      || (webTool && typeof args.query === "string" ? args.query : "")
+      || (typeof args.assetId === "string" ? assetRef(args.assetId) : "")
+      || (!open && !isPending && !tool.startsWith("board_") ? resultText ?? "" : "")
+  ).replace(/\s+/g, " ").trim();
 
   return (
     <div className="chat-row chat-row-assistant">
       {/* 助手说的那句话单独成一段正文，不再塞进卡片里——Codex 里正文和工具调用是两件事 */}
-      {message.content && !(nativeTool && isPending) ? <div className="tool-card-say">{message.content}</div> : null}
+      {assistantText && assistantText !== resultText && !(nativeTool && isPending)
+        ? <div className="tool-card-say">{assistantText}</div> : null}
 
       <div className={`tool-card ${failed ? "is-error" : ""} ${isPending ? "is-pending" : ""}`}>
         {/*
           一行胶囊：图标 + 工具名 + 参数摘要 + 状态，点一下才展开细节。
           原来那张卡片一上来就把提示词、参数、诊断链接全摊开，一条消息占掉半个屏。
         */}
-        <button type="button" className="tool-pill" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
+        <button type="button" className="tool-pill" aria-expanded={canExpand ? open : undefined} disabled={!canExpand} onClick={() => setOpen((value) => !value)}>
           <span className="tool-pill-icon"><Icon size={13} /></span>
           <span className="tool-pill-name">{agentToolLabels[tool] ?? LEGACY_TOOL_LABELS[tool] ?? tool}</span>
           {pillArg ? <span className="tool-pill-arg">{pillArg}</span> : null}
           <span className="tool-pill-status">
             {isPending ? (progress ? <ProgressLabel progress={progress} /> : <LoadingIndicator variant="dots" size={24} />)
               : orphaned || paused ? <AlertCircle size={13} /> : failed ? <AlertCircle size={13} /> : <CheckCircle2 size={13} />}
-            {nativeTool ? <span>{isPending ? "执行中" : orphaned ? "已中断" : paused ? "已暂停" : failed ? workspaceImageReview ? "未看完" : "失败" : "已完成"}</span> : null}
+            {nativeTool || orphaned || failed ? <span>{isPending ? "执行中" : orphaned ? "已中断" : paused ? "已暂停" : failed ? workspaceImageReview ? "未看完" : "失败" : "已完成"}</span> : null}
           </span>
-          <ChevronDown size={13} className={`tool-pill-chevron ${open ? "flip" : ""}`} />
+          {canExpand ? <ChevronDown size={13} className={`tool-pill-chevron ${open ? "flip" : ""}`} /> : null}
         </button>
 
         {isPending && progress?.progress != null ? (
           <div className="tool-card-bar"><span style={{ width: `${Math.max(0, Math.min(100, progress.progress))}%` }} /></div>
         ) : null}
 
-        {orphaned ? <div className="tool-card-result">{tool === "media_review" ? "视频概述已中断。" : message.errorMessage || "这一轮被中断了，没有拿到结果；请先检查已生成的文件，再决定是否重试。"}</div> : null}
-        {nativeTool && isPending && message.content ? <div className="tool-card-result" aria-live="polite">{message.content}</div> : null}
-        {result?.content && result !== message ? <div className="tool-card-result">{result.content}</div> : null}
+        {nativeTool && isPending && assistantText && (assistantText !== resultText || !open)
+          ? <div className="tool-card-result" aria-live="polite">{assistantText}</div> : null}
+        {open && resultText ? <div className="tool-card-result">{resultText}</div> : null}
         {videoOverview ? <VideoOverviewCard overview={videoOverview} onSeek={onPreviewMedia} /> : null}
         {mediaReview ? <MediaReviewCard review={mediaReview} onSeek={onPreviewMedia} /> : null}
         {workspaceSkillDraft && typeof workspaceSkillDraft.id === "string" ? <WorkspaceSkillDraftCard
@@ -353,7 +377,16 @@ export function ToolCard({
         {paused && !workflowRunId && onResumePresentation ? <div className="tool-card-template-action"><button type="button" className="secondary-button compact" onClick={onResumePresentation}>继续 PPT</button></div> : null}
 
         {workspaceFileId && pendingWorkspaceDeletion ? <div className="tool-card-template-action"><button type="button" className="secondary-button compact" disabled={Boolean(downloadingId) || deletedWorkspaceFile} onClick={() => void deleteWorkspaceFile()}>{deletedWorkspaceFile ? "已删除" : "确认删除"}</button><span>{workspaceFileName}</span></div> : null}
-        {workspaceFileId && !pendingWorkspaceDeletion ? <div className="tool-card-template-action"><button type="button" className="secondary-button compact" disabled={Boolean(downloadingId)} onClick={() => void downloadWorkspaceFile()}>{downloadingId ? <LoadingIndicator variant="dots" size={24} /> : <Download size={12} />}下载文件</button>{isTauriRuntime() ? <button type="button" className="secondary-button compact" onClick={() => { void api.revealWorkspaceFile(message.conversationId, workspaceFileId).catch((error) => onToast?.("error", error instanceof Error ? error.message : "无法打开目录")); }}>打开所在文件夹</button> : null}{/\.pptx$/i.test(workspaceFileName) ? <button type="button" className="secondary-button compact" onClick={() => setWpsOpen(true)}><Eye size={12} />WPS 预览</button> : null}<span>{workspaceFileName}</span></div> : null}
+        {workspaceFileId && !pendingWorkspaceDeletion ? <div className="tool-card-template-action">
+          <button type="button" className="secondary-button compact" disabled={Boolean(downloadingId)} onClick={() => void downloadWorkspaceFile()}>
+            {downloadingId ? <LoadingIndicator variant="dots" size={24} /> : <Download size={12} />}下载文件
+          </button>
+          {isTauriRuntime() ? <button type="button" className="secondary-button compact" onClick={() => {
+            void api.revealWorkspaceFile(message.conversationId, workspaceFileId).catch((error) => onToast?.("error", error instanceof Error ? error.message : "无法打开目录"));
+          }}>打开所在文件夹</button> : null}
+          {/\.pptx$/i.test(workspaceFileName) ? <button type="button" className="secondary-button compact" onClick={() => setWpsOpen(true)}><Eye size={12} />WPS 预览</button> : null}
+          <span>{workspaceFileName}</span>
+        </div> : null}
         {wpsOpen && workspaceFileId ? <WpsPreview conversationId={message.conversationId} fileId={workspaceFileId} name={workspaceFileName} onClose={() => setWpsOpen(false)} /> : null}
 
         {documentOutputId ? <div className="tool-card-template-action"><button type="button" className="secondary-button compact" disabled={Boolean(downloadingId)} onClick={() => void downloadDocument()}>{downloadingId ? <LoadingIndicator variant="dots" size={24} /> : <Download size={12} />}下载 PPT</button><span>{documentFileName}</span></div> : null}
@@ -375,9 +408,9 @@ export function ToolCard({
         {/* 请求参数核对留在正面（问题 1）：它本来就是「发出去没有」这件事的证据，不该藏进折叠里 */}
         {paramNotes.length ? <ParamChips notes={paramNotes} /> : null}
 
-        {open ? (
+        {open && hasDetailBody ? (
           <div className="tool-card-body">
-            {webEvidence ? <WebSources evidence={webEvidence} failed={Boolean(failed)} onError={() => onToast?.("error", "无法打开来源链接")} /> : null}
+            {hasWebDetails && webEvidence ? <WebSources evidence={webEvidence} failed={Boolean(failed)} onError={() => onToast?.("error", "无法打开来源链接")} /> : null}
             {prompt ? <div className="tool-card-prompt">{prompt}</div> : null}
             {nativeArgs.length ? <dl className="tool-card-detail">{nativeArgs.map(([key, value]) => <div key={key}><dt>{nativeArgLabels[key]}</dt><dd>{String(value)}</dd></div>)}</dl> : null}
             {detail.length ? (
@@ -387,7 +420,7 @@ export function ToolCard({
                 ))}
               </dl>
             ) : null}
-            <div className="tool-card-foot">
+            {hasDetailActions ? <div className="tool-card-foot">
               {assetId && onPreview ? (
                 <button type="button" className="link-btn" onClick={() => onPreview(assetId)}>
                   <ImageIcon size={12} />查看结果
@@ -410,7 +443,7 @@ export function ToolCard({
                   诊断
                 </button>
               ) : null}
-            </div>
+            </div> : null}
           </div>
         ) : null}
 
@@ -448,6 +481,15 @@ export function ToolCard({
                 </div>
               );
             })}
+          </div>
+        ) : !isVideoResult && imageResultIds.length > 1 && onPreview ? (
+          <div className="tool-card-image-grid" role="group" aria-label={`${imageResultIds.length} 张生成图片`}>
+            {imageResultIds.map((id, index) => <button type="button" key={id} className="tool-card-thumb"
+              aria-label={`查看第 ${index + 1} 张图片`} onClick={() => onPreview(id)} draggable
+              onDragStart={event => event.dataTransfer.setData(ASSET_DRAG_TYPE, id)}>
+              <ResultThumb assetId={id} asset={assets.find(({ asset }) => asset.id === id)?.asset ?? null} isVideo={false} />
+              <span className="chat-image-hint" aria-hidden="true"><Maximize2 size={11} /></span>
+            </button>)}
           </div>
         ) : assetId && onPreview ? (
           <button
@@ -495,20 +537,7 @@ function ResultThumb({ assetId, asset, isVideo }: { assetId: string; asset: Asse
     const src = asset?.url ?? `/api/assets/${assetId}/file`;
     return <LazyVideoThumb src={api.assetUrl(src)} />;
   }
-  return (
-    <img
-      src={api.assetUrl(asset?.thumbUrl ?? asset?.url ?? `/api/assets/${assetId}/thumb`)}
-      alt=""
-      loading="lazy"
-      onError={(event) => {
-        // 缩略图只是省流量，不该成为图裂的原因（和 AssetStrip 一样的回退）
-        const image = event.currentTarget;
-        if (image.dataset.fallback === "1") return;
-        image.dataset.fallback = "1";
-        image.src = api.assetUrl(asset?.url ?? `/api/assets/${assetId}/file`);
-      }}
-    />
-  );
+  return <ChatThumbnail asset={asset ?? { id: assetId }} />;
 }
 
 function ProgressLabel({ progress }: { progress: TaskProgress }) {

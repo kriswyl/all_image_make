@@ -1,0 +1,51 @@
+.chat-thinking {
+  width: 100%;
+  min-width: 0;
+  max-width: var(--thread-width, 720px);
+  margin-inline: auto;
+  --chat-thinking-text: #666873;
+  --chat-thinking-background: #F7F7F9;
+}
+
+html[data-theme="dark"] .chat-thinking {
+  --chat-thinking-text: #b1b2bf;
+  --chat-thinking-background: #222329;
+}
+
+.chat-thinking-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  color: var(--chat-thinking-text);
+  background: transparent;
+  text-align: left;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.chat-thinking-header > svg:last-child:not(.chatcanvas-thinking-logo) { margin-inline-start: auto; }
+.chat-thinking-header[aria-expanded="true"] > svg:last-child { transform: rotate(180deg); }
+
+.chat-thinking-body {
+  margin-top: 8px;
+  max-height: 220px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+  padding: 12px 14px;
+  border-radius: 12px;
+  color: var(--chat-thinking-text);
+  background: var(--chat-thinking-background);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  line-height: 1.8;
+}
+
+.chat-thinking-body:hover { scrollbar-color: color-mix(in srgb, var(--chat-thinking-text) 28%, transparent) transparent; }

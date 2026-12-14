@@ -22,6 +22,7 @@ import { registerChannelRoutes } from "./routes/channels.js";
 import { registerGenerationRoutes } from "./routes/generations.js";
 import { registerSkillRoutes } from "./routes/skills.js";
 import { registerLocalWorkspaceRoutes } from "./routes/local-workspaces.js";
+import { registerProjectRoutes } from "./routes/projects.js";
 import { registerConversationRoutes, registerConversationEvents } from "./routes/conversations.js";
 import { MAX_CHAT_MEDIA_FILES, MAX_CHAT_MEDIA_MB } from "../shared/chat-media.js";
 import { registerDocumentRoutes } from "./routes/documents.js";
@@ -126,22 +127,21 @@ export function createApp(options: { dataDir?: string } = {}) {
   });
   app.use("/wps-addon", express.static(wpsAddonDir, { index: false, fallthrough: false }));
 
-  // 预览仅存在内存里，随机地址配合 iframe 沙箱与独立 CSP 隔离生成代码。
-  const htmlPreviews = new Map<string, { html: string; expires: number }>();
-  app.post("/api/html-previews", (req, res) => {
-    const { html } = z.object({ html: z.string().min(1).max(2_000_000) }).parse(req.body);
-    const now = Date.now();
-    for (const [id, entry] of htmlPreviews) if (entry.expires < now) htmlPreviews.delete(id);
-    while (htmlPreviews.size >= 20) htmlPreviews.delete(htmlPreviews.keys().next().value!);
-    const id = crypto.randomUUID();
-    htmlPreviews.set(id, { html, expires: now + 30 * 60_000 });
-    res.json(ok({ id }));
-  });
-  app.get("/api/html-previews/:id", (req, res) => {
-    const preview = htmlPreviews.get(routeParam(req.params.id));
-    if (!preview || preview.expires < Date.now()) return res.status(404).send("预览已过期，请重新运行。");
-    res.setHeader("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; sandbox allow-scripts");
-    res.type("html").send(preview.html);
+  // Tauri 的 srcdoc 会继承主窗口 CSP。只提供固定隔离页，生成内容在窗口间传递，不交给后端。
+  app.get("/api/artifact-frame", (_req, res) => {
+    res.setHeader("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; frame-src 'self' about:; base-uri 'none'; form-action 'none'; sandbox allow-scripts");
+    res.type("html").send(`<!doctype html><style>body{margin:0}iframe{display:block;border:0;width:100%;height:100vh}</style>
+      <iframe sandbox="allow-scripts" title="HTML"></iframe><script>
+      const frame = document.querySelector('iframe');
+      addEventListener('message', event => {
+        const data = event.data;
+        if (event.source === parent && data?.type === 'rc-html-content' && typeof data.html === 'string') {
+          frame.srcdoc = data.html;
+        } else if (event.source === frame.contentWindow && data?.type === 'rc-html-height' && Number.isFinite(data.height)) {
+          parent.postMessage({type:'rc-html-height', height:data.height}, '*');
+        }
+      });
+      </script>`);
   });
 
   app.get("/api/bootstrap", (_req, res) => {
@@ -178,6 +178,7 @@ export function createApp(options: { dataDir?: string } = {}) {
   registerSkillRoutes(app, db, runner, sessionKeys);
   registerLocalWorkspaceRoutes(app, db, (id) => agent.isRunning(id));
 
+  registerProjectRoutes(app, db);
   registerConversationRoutes(app, db, agent, sessionKeys, chatThreadOnly);
 
   registerDocumentRoutes(app, db, agent, wpsPreviews);

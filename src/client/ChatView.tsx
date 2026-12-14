@@ -13,11 +13,13 @@
  */
 import { LoadingIndicator } from "./ui/LoadingIndicator";
 import {
-  Brain, Copy, Film, FolderMinus, FolderOpen, Globe, Images, ListTree, MessageSquarePlus, PenLine, Plus, Sparkles, SquarePen, Trash2, Wand2, X,
+  Brain, Copy, Film, FolderInput, FolderMinus, FolderOpen, Globe, Images, ListTree, MessageSquarePlus, PenLine, Plus, Sparkles, SquarePen, Trash2, Wand2, X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ConversationSidebar } from "./chat/ConversationSidebar";
+import { ProjectDialog } from "./chat/ProjectDialog";
+import type { LocalProjectWithBoards } from "../shared/projects";
 import { useWorkspaceActive } from "./WorkspaceSurface";
 import { clearCompletionBadge, notifyCompletion } from "./notifications";
 import { AssetLightbox } from "./chat/AssetLightbox";
@@ -39,9 +41,11 @@ import { DeleteConversationDialog } from "./chat/DeleteConversationDialog";
 import { ConversationTrashDialog } from "./chat/ConversationTrashDialog";
 import type { Toast } from "./app-shared";
 import { AssistantBubble, StreamingBubble, SystemNote, UserBubble } from "./chat/MessageBubble";
+import { ThinkingPanel } from "./chat/ThinkingPanel";
 import { ModelPanel } from "./chat/ModelPanel";
 import { ModelPicker, type ModelOption } from "./chat/ModelPicker";
 import { buildRows, type Row } from "./chat/rows";
+import { ConversationTurnNavigation, type ConversationTurn } from "./chat/ConversationTurnNavigation";
 import { formatChatForClipboard, formatMessageForClipboard } from "./chat/copy-chat";
 import { copyTextToClipboard } from "./clipboard";
 import { ToolCard } from "./chat/ToolCard";
@@ -90,6 +94,7 @@ export function ChatView({
   sidebarSearchOpen,
   onToggleSidebarSearch,
   onSidebarSelect,
+  onOpenBoard,
   onConfigureChannel,
   onDiagnostics,
   onToast,
@@ -103,6 +108,7 @@ export function ChatView({
   sidebarSearchOpen?: boolean;
   onToggleSidebarSearch?: () => void;
   onSidebarSelect?: () => void;
+  onOpenBoard?: (id: string) => void;
   /** 模型面板里的「调整」：直接把那个渠道的编辑弹窗打开 */
   onConfigureChannel?: (channel: Channel) => void;
   /** 工具卡片里的「诊断」：打开应用内诊断弹窗（Tauri 里 window.open 会被拦掉） */
@@ -141,6 +147,20 @@ export function ChatView({
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [workspaces, setWorkspaces] = useState<LocalWorkspace[]>([]);
   const [addingWorkspace, setAddingWorkspace] = useState(false);
+  const [projects, setProjects] = useState<LocalProjectWithBoards[]>([]);
+  const [editProject, setEditProject] = useState<LocalProjectWithBoards | "create" | null>(null);
+  const [moveConversation, setMoveConversation] = useState<{ id: string; projectId?: string } | null>(null);
+  const projectRequest = useRef(0);
+  const refreshProjects = useCallback(async () => {
+    const requestId = ++projectRequest.current;
+    const next = await api.projects();
+    if (requestId === projectRequest.current) setProjects(next);
+  }, []);
+  useEffect(() => {
+    if (!active || !sidebarHost) return;
+    void refreshProjects().catch(() => undefined);
+    return () => { projectRequest.current += 1; };
+  }, [active, refreshProjects, sidebarHost]);
   const [loadedSkills, setLoadedSkills] = useState<{ id: string; items: WorkspaceSkillInfo[] } | null>(null);
   const [workspaceSkillsVersion, setWorkspaceSkillsVersion] = useState(0);
   const [boardAsset, setBoardAsset] = useState<BridgeAssetItem | null>(null);
@@ -388,7 +408,7 @@ export function ChatView({
     try { localStorage.setItem(STORAGE_KEY, activeId); } catch { /* 不影响打开会话 */ }
   }, [activeId]);
 
-  const { reasoning, draft, plainStream, compressing, progress, clearOutput, setDraft, setCompressing } = useConversationStream({
+  const { reasoning, thinking, completedThinking, draft, plainStream, compressing, progress, clearOutput, setDraft, setCompressing } = useConversationStream({
     activeId, activeIdRef, setView, setStatus, reloadView, reloadList, toast,
   });
 
@@ -403,7 +423,11 @@ export function ChatView({
    */
   const forcedScrollConversation = useRef<string | null>(null);
   const previousThreadScrollTop = useRef(0);
-  useEffect(() => { forcedScrollConversation.current = activeId; }, [activeId]);
+  const reviewingHistory = useRef(false);
+  useEffect(() => {
+    forcedScrollConversation.current = activeId;
+    reviewingHistory.current = false;
+  }, [activeId]);
 
   useEffect(() => {
     if (!active) return;
@@ -411,7 +435,7 @@ export function ChatView({
     if (!node) return;
     const forced = Boolean(activeId) && forcedScrollConversation.current === activeId;
     const nearBottom = node.scrollHeight - node.scrollTop - node.clientHeight < 160;
-    if (forced || nearBottom) node.scrollTop = node.scrollHeight;
+    if (!reviewingHistory.current && (forced || nearBottom)) node.scrollTop = node.scrollHeight;
     // 依赖里带 view.id：切会话时旧视图还在，等新视图真正挂上要再滚一次
   }, [active, activeId, view?.id, view?.messages.length, draft, reasoning, status]);
 
@@ -442,7 +466,13 @@ export function ChatView({
     if (scrollTop < previousThreadScrollTop.current && scrollHeight - scrollTop - clientHeight >= 160) {
       forcedScrollConversation.current = null;
     }
+    if (scrollHeight - scrollTop - clientHeight <= 2) reviewingHistory.current = false;
     previousThreadScrollTop.current = scrollTop;
+  }
+
+  function onNavigateTurn() {
+    forcedScrollConversation.current = null;
+    reviewingHistory.current = true;
   }
   function onThreadWheel(event: React.WheelEvent<HTMLDivElement>) {
     if (event.deltaY < 0) forcedScrollConversation.current = null;
@@ -458,15 +488,43 @@ export function ChatView({
 
   // ── 操作 ───────────────────────────────────────────────────────────────────
 
-  async function createConversation(workspaceId?: string) {
+  async function createConversation(location?: { workspaceId: string } | { projectId: string }) {
     if (!brains.length) { onToast("error", "先在「模型配置」里加一个对话模型，助手才有大脑"); return; }
     try {
-      const created = await api.createConversation({ toolScope: "all", ...(workspaceId ? { workspaceId } : {}) });
+      const created = await api.createConversation({ toolScope: "all", ...location });
       await reloadList();
       setActiveId(created.id);
     } catch (error) {
       toastError(error);
     }
+  }
+
+  async function saveProject(name: string) {
+    const updated = editProject === "create" || !editProject ? await api.createProject(name)
+      : await api.updateProject(editProject.id, { name });
+    setProjects(current => {
+      const existing = current.some(project => project.id === updated.id);
+      return existing ? current.map(project => project.id === updated.id ? { ...project, ...updated } : project)
+        : [{ ...updated, boards: [] }, ...current];
+    });
+    void refreshProjects().catch(() => undefined);
+  }
+
+  async function archiveProject(project: LocalProjectWithBoards) {
+    try {
+      const updated = await api.updateProject(project.id, { archived: !project.archivedAt });
+      setProjects(current => current.map(item => item.id === updated.id ? { ...item, ...updated } : item));
+      void refreshProjects().catch(() => undefined);
+    } catch (error) { toastError(error); }
+  }
+
+  async function createProjectBoard(projectId: string) {
+    try {
+      const board = await api.createBoard({ projectId });
+      setProjects(current => current.map(project => project.id === projectId
+        ? { ...project, boards: [{ id: board.id, title: board.title }, ...project.boards] } : project));
+      onOpenBoard?.(board.id);
+    } catch (error) { toastError(error); }
   }
 
   async function addWorkspace() {
@@ -479,7 +537,7 @@ export function ChatView({
       setWorkspaces(current => [workspace, ...current.filter(({ id }) => id !== workspace.id)]);
       const existing = list.find(({ workspaceId }) => workspaceId === workspace.id);
       if (existing) setActiveId(existing.id);
-      else if (brains.length) await createConversation(workspace.id);
+      else if (brains.length) await createConversation({ workspaceId: workspace.id });
     } catch (error) { toastError(error); }
     finally { setAddingWorkspace(false); }
   }
@@ -501,6 +559,7 @@ export function ChatView({
     const plain = usesPlainChat(viewRef.current);
     const refs = [...new Set([...(plain || staged ? [] : viewRef.current?.canvasAssetIds ?? []), ...assetRefs])];
     // 发了新指令就盯住最新：即使用户之前翻在历史里，也要把这一轮的开头和结果带到他眼前
+    reviewingHistory.current = false;
     forcedScrollConversation.current = activeId;
     clearOutput();
     try {
@@ -882,6 +941,7 @@ export function ChatView({
           void reloadList();
           return;
         }
+        reviewingHistory.current = false;
         forcedScrollConversation.current = conversationId;
         setView(next);
         void reloadList();
@@ -999,7 +1059,23 @@ export function ChatView({
   }
 
   const latestPresentationResult = view?.messages.filter(message => message.role === "tool" && message.toolName === "doc_convert").at(-1);
-  const rows = useMemo(() => (view ? buildRows(view.messages) : []), [view]);
+  const rows = useMemo(() => buildRows(view?.messages ?? []), [view?.messages]);
+  const turns = useMemo(() => {
+    const entries: ConversationTurn[] = [];
+    for (const row of rows) {
+      const { id, content, documents, assetId, assetRefs } = row.message;
+      if (row.kind === "user") {
+        const text = content?.trim().replace(/\s+/g, " ") || documents[0]?.name || (assetId || assetRefs.length ? "附件消息" : "用户消息");
+        entries.push({ id, text: text.length > 140 ? text.slice(0, 140) + "…" : text });
+      } else if (row.kind === "assistant") {
+        const turn = entries.at(-1);
+        if (!turn || turn.reply || !content?.trim()) continue;
+        const excerpt = content.trim().slice(0, 220).replace(/\s+/g, " ");
+        turn.reply = excerpt.length > 170 ? excerpt.slice(0, 170) + "…" : excerpt;
+      }
+    }
+    return entries;
+  }, [rows]);
   const hasStream = Boolean(reasoning || draft);
   /** 本会话出现过的全部图片（仓库，时间序）——下区渲染它 */
   const sessionImages = view?.sessionImages ?? [];
@@ -1082,7 +1158,10 @@ export function ChatView({
     const result = row.kind === "tool" ? row.result : null;
     const messages = result && result.id !== row.message.id ? [row.message, result] : [row.message];
     const copyable = Boolean(formatMessageForClipboard(messages, (id) => assetsById.get(id)));
-    return <div key={row.message.id} className={`chat-copyable-row${row.kind === "user" ? " is-user" : ""}`}>
+    const completed = completedThinking.get(row.message.id);
+    return <div key={row.message.id} className={`chat-copyable-row${row.kind === "user" ? " is-user" : ""}`}
+      data-chat-turn-id={row.kind === "user" ? row.message.id : undefined} tabIndex={row.kind === "user" ? -1 : undefined}>
+      {completed ? <ThinkingPanel thinking={completed} /> : null}
       {content}
       {copyable ? <div className="chat-message-actions">
         <button type="button" className="chat-message-copy" aria-label="复制" data-tooltip="复制这条消息"
@@ -1098,6 +1177,15 @@ export function ChatView({
         host={sidebarHost}
         conversations={filteredList}
         workspaces={workspaces}
+        projectSection={{
+          projects,
+          onCreate: () => setEditProject("create"),
+          onRename: setEditProject,
+          onArchive: project => void archiveProject(project),
+          onCreateConversation: projectId => { void createConversation({ projectId }); onSidebarSelect?.(); },
+          onCreateBoard: projectId => void createProjectBoard(projectId),
+          onSelectBoard: id => onOpenBoard?.(id),
+        }}
         addingWorkspace={addingWorkspace}
         activeId={activeId}
         renamingId={renamingId}
@@ -1142,7 +1230,7 @@ export function ChatView({
           {menuWorkspace ? <>
             <button type="button" role="menuitem" onClick={() => {
               setConvMenu(null);
-              void createConversation(menuWorkspace.id);
+              void createConversation({ workspaceId: menuWorkspace.id });
               onSidebarSelect?.();
             }}><SquarePen size={14} />新建对话</button>
             <button type="button" role="menuitem" onClick={() => {
@@ -1157,6 +1245,13 @@ export function ChatView({
             }}><FolderMinus size={14} />移除工作区</button>
           </> : <>
             <button type="button" role="menuitem" onClick={() => beginRenameConversation(convMenu.id)}><PenLine size={14} />重命名</button>
+            {!list.find(item => item.id === convMenu.id)?.workspaceId ? (
+              <button type="button" role="menuitem" onClick={() => {
+                const item = list.find(conversation => conversation.id === convMenu.id);
+                setConvMenu(null);
+                if (item) setMoveConversation({ id: item.id, projectId: item.projectId });
+              }}><FolderInput size={14} />移动到项目</button>
+            ) : null}
             <button type="button" role="menuitem" className="danger" onClick={() => requestConversationDeletion(convMenu.id)}>
               <Trash2 size={14} />删除会话
             </button>
@@ -1165,6 +1260,17 @@ export function ChatView({
         document.body,
       ) : null}
 
+      {active && editProject ? <ProjectDialog title={editProject === "create" ? "新建项目" : "重命名项目"}
+        name={editProject === "create" ? "" : editProject.name} onSave={saveProject} onClose={() => setEditProject(null)} /> : null}
+      {active && moveConversation ? <ProjectDialog title="移动对话到项目" onClose={() => setMoveConversation(null)} move={{
+        projects, currentProjectId: moveConversation.projectId,
+        onMove: async projectId => {
+          const id = moveConversation.id;
+          await api.moveProjectItem("conversation", id, projectId);
+          setList(current => current.map(item => item.id === id ? { ...item, projectId: projectId ?? undefined } : item));
+          setView(current => current?.id === id ? { ...current, projectId: projectId ?? undefined } : current);
+        },
+      }} /> : null}
       {active && deleteTarget ? <DeleteConversationDialog title={deleteTarget.title}
         onClose={() => setDeleteTarget(null)} onConfirm={() => removeConversation(deleteTarget.id)} /> : null}
       {active && trashOpen ? <ConversationTrashDialog onClose={() => setTrashOpen(false)} onRestore={restoreConversation} /> : null}
@@ -1232,14 +1338,15 @@ export function ChatView({
               </div>
             </header>
 
-            <div
-              className="chat-thread"
-              ref={threadRef}
-              onScroll={onThreadScroll}
-              onWheel={onThreadWheel}
-              onTouchStart={onThreadTouchStart}
-              onTouchMove={onThreadTouchMove}
-            >
+            <div className="chat-thread-frame">
+              <div
+                className="chat-thread"
+                ref={threadRef}
+                onScroll={onThreadScroll}
+                onWheel={onThreadWheel}
+                onTouchStart={onThreadTouchStart}
+                onTouchMove={onThreadTouchMove}
+              >
               <div className="chat-thread-inner" ref={threadInnerRef}>
               {!rows.length && !hasStream ? (
                 <div className="chat-thread-empty">
@@ -1255,7 +1362,9 @@ export function ChatView({
                 if (row.kind === "assistant") {
                   // 「还没被回答的那一条」才给按钮：翻回去看老记录时，那些选项早就失效了
                   const options = row.message.id === lastAnswerableId ? readAskOptions(row.message) : [];
-                  if (!row.message.content?.trim() && !options.length) return null;
+                  if (!row.message.content?.trim() && !options.length) {
+                    return completedThinking.has(row.message.id) ? withMessageCopy(row, null) : null;
+                  }
                   const imageSkillRunId = row.message.toolArgs?.imageSkillRunId;
                   return withMessageCopy(row,
                     <><AssistantBubble
@@ -1309,13 +1418,17 @@ export function ChatView({
                 );
               })}
 
-              {hasStream || running ? <StreamingBubble reasoning={reasoning} content={draft} plain={plainStream} /> : null}
+              {hasStream || running ? <StreamingBubble thinking={thinking} content={draft} plain={plainStream} /> : null}
 
               {status === "waiting_task" ? (
                 <div className="chat-note"><LoadingIndicator variant="dots" size={24} /><span>任务在后台生成，完成后会更新结果</span></div>
               ) : null}
               {view.toolScope === "all" && view.toolsUnsupported ? <div className="chat-note">当前模型未接受工具调用，本会话暂以文字回答。切换对话模型后可重新使用工具。</div> : null}
               </div>
+              </div>
+              {active && view.id === activeId && turns.length > 1 ? (
+                <ConversationTurnNavigation key={view.id} turns={turns} threadRef={threadRef} contentRef={threadInnerRef} onNavigate={onNavigateTurn} />
+              ) : null}
             </div>
 
             <Composer

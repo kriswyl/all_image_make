@@ -1,67 +1,51 @@
 /**
  * 用户气泡、助手正文、系统提示条、以及流式输出的临时气泡（AGENT_PLAN.md §14）。
  */
-import { AlertCircle, Check, Copy, Download, FileText, Film, Info, Maximize2, Music, Play, X } from "lucide-react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { AlertCircle, Download, FileText, Film, Info, Maximize2, Music, Play } from "lucide-react";
+import { useMemo, useState } from "react";
 import type { ChatMessage } from "../../shared/agent-types";
 import type { Asset } from "../../shared/types";
 import { api, isTauriRuntime } from "../api";
+import { ChatThumbnail } from "./ChatThumbnail";
 import { openExternal } from "../external";
 import { MindPptPreview } from "./MindPptPreview";
-import { LoadingIndicator } from "../ui/LoadingIndicator";
+import { ThinkingPanel } from "./ThinkingPanel";
+import type { ThinkingPresentation } from "./useThinkingPresentation";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { Components } from "react-markdown";
+import { RichContentRenderer } from "./rich/RichContentRenderer";
 
-function CodeBlock({ text, language }: { text: string; language: string }) {
-  const [copied, setCopied] = useState(false);
-  const [preview, setPreview] = useState("");
-  const [error, setError] = useState("");
-  const [loading, setLoading] = useState(false);
-  const isHtml = /^(html|htm)$/i.test(language) || /^\s*<!doctype html|^\s*<html[\s>]/i.test(text);
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 2000);
-    } catch { setError("复制失败，请手动选择代码复制。"); }
-  }
-  async function run() {
-    setLoading(true); setError("");
-    try {
-      const result = await api.createHtmlPreview(text);
-      setPreview(api.assetUrl(`/api/html-previews/${result.id}`));
-    } catch { setError("预览启动失败，请重试。"); }
-    finally { setLoading(false); }
-  }
-  return <div className="chat-code-block">
-    <div className="chat-code-toolbar"><span>{language || "代码"}</span><div>
-      {isHtml ? <button type="button" onClick={() => void run()} disabled={loading}><Play size={13} />{loading ? "准备中…" : "运行预览"}</button> : null}
-      <button type="button" onClick={() => void copy()}>{copied ? <Check size={13} /> : <Copy size={13} />}{copied ? "已复制" : "复制"}</button>
-    </div></div>
-    <pre><code>{text}</code></pre>
-    {error ? <small role="alert" className="chat-code-error">{error}</small> : null}
-    {preview ? <div className="chat-html-preview"><div><strong>运行预览</strong><button type="button" onClick={() => setPreview("")} aria-label="关闭预览"><X size={15} /></button></div><iframe title="HTML 运行预览" sandbox="allow-scripts" src={preview} /></div> : null}
-  </div>;
+
+/**
+ * 围栏代码块统一交给 RichContentRenderer：它按语言标记和内容特征
+ * 分发到 CodeBlock / SvgArtifact / HtmlArtifact / DiagramArtifact /
+ * JsonViewer / DataTable / DocumentArtifact。
+ *
+ * `streaming` 决定这一块是不是「还在生成」——草稿里的代码块只显示源码，
+ * 生成完才允许切到预览。
+ */
+function markdownComponents(streaming: boolean): Components {
+  return {
+    pre({ node }) {
+      const code = node?.children.find((child) => child.type === "element" && child.tagName === "code");
+      if (!code || code.type !== "element") return <pre />;
+      const text = code.children.map((child) => child.type === "text" ? child.value : "").join("").replace(/\n$/, "");
+      const classes = code.properties?.className;
+      const classNames = Array.isArray(classes) ? classes.join(" ") : String(classes ?? "");
+      return <RichContentRenderer language={/language-([^\s]+)/.exec(classNames)?.[1] ?? ""} text={text} streaming={streaming} />;
+    },
+  };
 }
 
-const markdownComponents: Components = {
-  pre({ node }) {
-    const code = node?.children.find((child) => child.type === "element" && child.tagName === "code");
-    if (!code || code.type !== "element") return <pre />;
-    const text = code.children.map((child) => child.type === "text" ? child.value : "").join("").replace(/\n$/, "");
-    const classes = code.properties?.className;
-    const classNames = Array.isArray(classes) ? classes.join(" ") : String(classes ?? "");
-    return <CodeBlock text={text} language={/language-([^\s]+)/.exec(classNames)?.[1] ?? ""} />;
-  },
-};
+const settledComponents = markdownComponents(false);
+const streamingComponents = markdownComponents(true);
 
 /**
  * 用户自己传的那条消息（需求.md 问题 4）。
  *
  * 只写「上传了图片 猫.png」一句，用户回头翻记录时看不出当时传的是哪张，
- * 所以把图直接摆在气泡里。缩略图 404 就退回原图——缩略图只是省流量，
- * 不该成为用户看不见自己那张图的原因（和 AssetStrip 一样的回退）。
+ * 气泡里只展示缩略图，点击后再查看原图。
  */
 export function UserBubble({ message, asset, lookupAsset, onPreview }: {
   message: ChatMessage; asset?: Asset; lookupAsset?: (assetId: string) => Asset | undefined; onPreview?: (assetId: string) => void;
@@ -72,7 +56,10 @@ export function UserBubble({ message, asset, lookupAsset, onPreview }: {
   const mediaRefs = refs.flatMap(({ asset: item }) => item && /^(audio|video)\//.test(item.mimeType) ? [item] : []);
   const media = standaloneMedia ? [standaloneMedia, ...mediaRefs] : mediaRefs;
   const mediaIds = new Set(media.map(({ id }) => id));
-  const thumbs = [...new Set([...(message.assetId ? [message.assetId] : []), ...refs.map(({ id }) => id)])].filter((id) => !mediaIds.has(id));
+  const thumbs = new Map<string, Asset | undefined>();
+  if (message.assetId) thumbs.set(message.assetId, asset);
+  for (const ref of refs) thumbs.set(ref.id, thumbs.get(ref.id) ?? ref.asset);
+  for (const id of mediaIds) thumbs.delete(id);
   const [mind, setMind] = useState<{ id: string; name: string } | null>(null);
   return (
     <div className="chat-row chat-row-user">
@@ -84,9 +71,9 @@ export function UserBubble({ message, asset, lookupAsset, onPreview }: {
             <Play size={12} />
           </button>
         ))}
-        {thumbs.length ? (
+        {thumbs.size ? (
           <div className="chat-bubble-thumbs">
-            {thumbs.map((assetId) => (
+            {[...thumbs].map(([assetId, item]) => (
               <button
                 key={assetId}
                 type="button"
@@ -94,17 +81,7 @@ export function UserBubble({ message, asset, lookupAsset, onPreview }: {
                 aria-label="点开查看大图"
                 onClick={() => onPreview?.(assetId)}
               >
-                <img
-                  src={api.assetUrl(`/api/assets/${assetId}/thumb`)}
-                  alt=""
-                  loading="lazy"
-                  onError={(event) => {
-                    const image = event.currentTarget;
-                    if (image.dataset.fallback === "1") return;
-                    image.dataset.fallback = "1";
-                    image.src = api.assetUrl(`/api/assets/${assetId}/file`);
-                  }}
-                />
+                <ChatThumbnail asset={item ?? { id: assetId }} />
                 <span className="chat-image-hint">
                   <Maximize2 size={11} />
                   <span>查看大图</span>
@@ -156,7 +133,7 @@ export function AssistantBubble({
   onToast?: (kind: "ok" | "error", text: string) => void;
 }) {
   const components = useMemo<Components>(() => ({
-    ...markdownComponents,
+    ...settledComponents,
     a({ href, children, node: _node, ...props }) {
       const target = typeof href === "string" ? href : "";
       const fileId = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(target) ? target : null;
@@ -268,36 +245,17 @@ function liveSay(content: string): string | null {
  * 正文里能捞到 `say` 就实时显示，捞不到（比如这一轮直接调工具、没有 say）
  * 就退回到一句「正在组织回复」。
  */
-export function StreamingBubble({ reasoning, content, plain = false }: { reasoning: string; content: string; plain?: boolean }) {
+export function StreamingBubble({ thinking, content, plain = false }: { thinking?: ThinkingPresentation | null; content: string; plain?: boolean }) {
   const say = content ? liveSay(content) : null;
-  const reasoningRef = useRef<HTMLDivElement>(null);
-  const followRef = useRef(true);
-  useLayoutEffect(() => {
-    const element = reasoningRef.current;
-    if (element && followRef.current) element.scrollTop = element.scrollHeight;
-  }, [reasoning]);
-  useEffect(() => { if (!reasoning) followRef.current = true; }, [reasoning]);
   return (
     <div className="chat-row chat-row-assistant">
-      {reasoning ? (
-        <details className={`chat-reasoning ${content ? "" : "is-live"}`} open={!content}>
-          <summary>{content ? "思考过程" : <>思考中 <LoadingIndicator variant="dots" size={42} /></>}</summary>
-          <div ref={reasoningRef} className="chat-reasoning-body" onScroll={(event) => {
-            const element = event.currentTarget;
-            followRef.current = element.scrollHeight - element.scrollTop - element.clientHeight < 32;
-          }}>{reasoning}</div>
-        </details>
-      ) : null}
+      {thinking || !content ? <ThinkingPanel thinking={thinking ?? undefined} /> : null}
       {content ? (
         <div className="chat-bubble chat-bubble-assistant">
-          {plain ? <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>{content}</ReactMarkdown> : say ?? <span className="chat-typing">正在准备生成…</span>}
+          {plain ? <ReactMarkdown remarkPlugins={[remarkGfm]} components={streamingComponents}>{content}</ReactMarkdown> : say ?? <span className="chat-typing">正在准备生成…</span>}
           <span className="chat-caret" aria-hidden="true" />
         </div>
-      ) : reasoning ? null : (
-        <div className="chat-bubble chat-bubble-assistant">
-          <span className="chat-typing" role="status">等待回复 <LoadingIndicator variant="dots" size={42} /></span>
-        </div>
-      )}
+      ) : null}
     </div>
   );
 }

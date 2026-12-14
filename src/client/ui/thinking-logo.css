@@ -1,0 +1,67 @@
+@property --chatcanvas-piece-spread {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 0;
+}
+
+@property --chatcanvas-piece-active {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 0;
+}
+
+.chatcanvas-thinking-logo {
+  display: block;
+  flex: 0 0 22px;
+  inline-size: 22px;
+  block-size: 22px;
+  --thinking-logo-base: #dfe0e6;
+}
+
+html[data-theme="dark"] .chatcanvas-thinking-logo { --thinking-logo-base: #575965; }
+
+.chatcanvas-thinking-logo-base { fill: var(--thinking-logo-base); }
+
+.chatcanvas-thinking-piece {
+  transform: translate(
+    calc(var(--thinking-piece-x) * var(--chatcanvas-piece-spread) * var(--chatcanvas-piece-active)),
+    calc(var(--thinking-piece-y) * var(--chatcanvas-piece-spread) * var(--chatcanvas-piece-active))
+  );
+  animation: chatcanvas-thinking-assemble 3000ms ease-in-out infinite paused;
+  transition: --chatcanvas-piece-active 260ms ease-in-out;
+}
+.chatcanvas-thinking-piece.is-upper { --thinking-piece-x: -1.1px; --thinking-piece-y: -1px; }
+.chatcanvas-thinking-piece.is-lower { --thinking-piece-x: 1.1px; --thinking-piece-y: 1px; }
+
+.chatcanvas-thinking-logo[data-active="true"] .chatcanvas-thinking-piece {
+  --chatcanvas-piece-active: 1;
+  animation-play-state: running;
+}
+
+@keyframes chatcanvas-thinking-assemble {
+  0%, 82%, 100% { --chatcanvas-piece-spread: 0; }
+  57%, 65% { --chatcanvas-piece-spread: 1; }
+}
+
+.chatcanvas-thinking-logo-color {
+  opacity: 0;
+  transition: opacity 240ms ease-in-out;
+}
+
+.chatcanvas-thinking-logo-liquid {
+  animation: chatcanvas-thinking-fill 3000ms ease-in-out infinite paused;
+}
+
+.chatcanvas-thinking-logo[data-active="true"] .chatcanvas-thinking-logo-color { opacity: 1; }
+.chatcanvas-thinking-logo[data-active="true"] .chatcanvas-thinking-logo-liquid { animation-play-state: running; }
+
+@keyframes chatcanvas-thinking-fill {
+  0%, 100% { transform: translateY(26px); }
+  65%, 85% { transform: translateY(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chatcanvas-thinking-logo[data-active] .chatcanvas-thinking-logo-color { opacity: 0; transition: none; }
+  .chatcanvas-thinking-logo .chatcanvas-thinking-logo-liquid { animation: none; }
+  .chatcanvas-thinking-logo .chatcanvas-thinking-piece { transform: none; animation: none; transition: none; }
+}

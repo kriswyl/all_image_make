@@ -1,0 +1,153 @@
+.chat-thread-frame {
+  position: relative;
+  display: flex;
+  flex: 1 1 0%;
+  min-width: 0;
+  min-height: 0;
+  container: conversation-thread / inline-size;
+}
+
+.chat-turn-nav {
+  position: absolute;
+  z-index: 5;
+  inset: 12px 12px auto auto;
+}
+
+.chat-turn-nav-rail,
+.chat-turn-nav-preview { display: none; }
+
+.chat-turn-nav-toggle {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  color: var(--ink-soft);
+  box-shadow: var(--shadow-panel);
+}
+
+.chat-turn-nav-toggle:is(:hover, [aria-expanded="true"]) {
+  color: var(--ink);
+  background: var(--surface-soft);
+}
+
+:where(.chat-thread-frame:has(.chat-turn-nav)) .chat-thread { padding-inline-end: 52px; }
+
+.chat-turn-nav-panel {
+  position: absolute;
+  inset: calc(100% + 6px) 0 auto auto;
+  display: grid;
+  width: min(280px, calc(100cqw - 24px));
+  max-height: min(46vh, 340px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 5px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+}
+
+.chat-turn-nav-panel button {
+  display: grid;
+  grid-template-columns: 23px minmax(0, 1fr);
+  align-items: center;
+  gap: 5px;
+  padding: 8px 9px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+  font-size: 12px;
+}
+
+.chat-turn-nav-panel button span:first-child { color: var(--muted); font-variant-numeric: tabular-nums; }
+.chat-turn-nav-panel button span:last-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.chat-turn-nav-panel button:is(:hover, [aria-current="location"]) { background: var(--surface-soft); }
+
+.chat-turn-nav button:focus-visible,
+.chat-copyable-row[data-chat-turn-id]:focus-visible {
+  outline: 2px solid var(--focus-border);
+  outline-offset: 2px;
+}
+
+@container conversation-thread (min-width: 832px) {
+  .chat-thread { padding-inline-end: 24px; }
+  .chat-turn-nav {
+    inset-block: 0;
+    inset-inline-start: clamp(12px, 2cqw, 22px);
+    inset-inline-end: auto;
+    display: grid;
+    width: 40px;
+    place-items: center;
+    pointer-events: none;
+  }
+  .chat-turn-nav-toggle, .chat-turn-nav-panel { display: none; }
+  .chat-turn-nav-rail {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    width: 40px;
+    max-height: min(76%, 420px);
+    overflow: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: none;
+    padding-block: 4px;
+    pointer-events: auto;
+  }
+  .chat-turn-nav-marker {
+    display: grid;
+    place-items: center start;
+    flex: 0 0 18px;
+    min-height: 18px;
+    padding: 0 3px;
+    border: 0;
+    border-radius: var(--radius-xs);
+    background: transparent;
+  }
+  .chat-turn-nav-marker > span {
+    width: calc(var(--turn-tick-width, 9px) + var(--turn-hover-length, 0px));
+    height: 2px;
+    border-radius: var(--radius-pill);
+    background: color-mix(in srgb, var(--muted) 62%, var(--surface));
+    transition: width var(--dur-3) var(--ease-out), background-color var(--dur-2) var(--ease-out);
+  }
+  .chat-turn-nav-marker:nth-child(5n + 1) { --turn-tick-width: 16px; }
+  .chat-turn-nav-marker:is(:hover, :focus-visible) > span { background: var(--muted); }
+  .chat-turn-nav-marker[aria-current="location"] > span {
+    width: 30px;
+    height: 4px;
+    background: var(--ink);
+  }
+  .chat-turn-nav-marker:focus-visible { outline-offset: -2px; }
+  .chat-turn-nav-preview {
+    position: absolute;
+    inset-inline-start: calc(100% + 8px);
+    inset-block-start: 0;
+    display: block;
+    width: 268px;
+    padding: 12px 14px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-card);
+    background: var(--surface);
+    box-shadow: var(--shadow-card);
+    color: var(--ink);
+    font-size: 12px;
+    transition: transform var(--dur-2) var(--ease-out);
+  }
+  .chat-turn-nav-preview strong, .chat-turn-nav-preview p {
+    display: -webkit-box;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    -webkit-box-orient: vertical;
+  }
+  .chat-turn-nav-preview strong { font-size: 13px; font-weight: 650; -webkit-line-clamp: 2; }
+  .chat-turn-nav-preview p { margin: 5px 0 0; color: var(--muted); -webkit-line-clamp: 3; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-turn-nav-marker > span, .chat-turn-nav-preview { transition: none; }
+}

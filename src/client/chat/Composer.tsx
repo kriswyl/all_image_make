@@ -55,6 +55,10 @@ export function isImageFile(file: File): boolean {
   return file.type.startsWith("image/") || IMAGE_EXTENSIONS.test(file.name);
 }
 
+function imageFileKey(file: File): string {
+  return JSON.stringify([file.name, file.type, file.size, file.lastModified]);
+}
+
 export function Composer({
   conversationId,
   running,
@@ -177,12 +181,12 @@ export function Composer({
     const oversizedDocument = documents.find((file) => file.size > (BINARY_DOCUMENT_ATTACHMENT.test(file.name) ? MAX_BINARY_DOCUMENT_BYTES : MAX_SCRIPT_FILE_BYTES));
     if (oversizedDocument) { setReject(`${oversizedDocument.name} 超过文件大小限制（文本 2 MB，Office、PDF 和 XMind 10 MB）`); return; }
     setReject(null);
-    setPending((current) => [
-      ...current,
+    const additions: PendingAttachment[] = [
       ...images.map((file) => ({ file, name: file.name, url: URL.createObjectURL(file), kind: "image" as const })),
       ...documents.map((file) => ({ file, name: file.name, url: "", kind: "document" as const })),
       ...media.map(({ file, kind }) => ({ file, name: file.name, url: "", kind })),
-    ]);
+    ];
+    if (additions.length) setPending((current) => [...current, ...additions]);
     // 拖进来的既有产物直接进「这一轮要带的图」，不再额外挂一份附件
     for (const assetId of attachedAssets) onAssetAttached?.(assetId);
   }
@@ -193,9 +197,27 @@ export function Composer({
     setPending((current) => current.filter((entry) => entry !== item));
   }
 
-  const { active, dropProps } = useFileDrop(!blocked, addFiles);
+  function dropFiles(files: File[], assetIds: string[]) {
+    if (assetIds.length) {
+      // 浏览器也可能把页内缩略图放进 files，这次拖拽只引用原素材。
+      addFiles([], [...new Set(assetIds)]);
+      return;
+    }
+
+    const seen = new Set(pending.filter((item) => item.kind === "image").map(({ file }) => imageFileKey(file)));
+    const uniqueFiles = files.filter((file) => {
+      if (!isImageFile(file)) return true;
+      const key = imageFileKey(file);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+    addFiles(uniqueFiles);
+  }
+
+  const { active, dropProps } = useFileDrop(!blocked, dropFiles);
   // Ctrl+V 和拖拽/选文件走同一条路：先挂成待发附件，点发送才真的上传
-  useImagePaste((files) => addFiles(files), !blocked);
+  useImagePaste((files) => dropFiles(files, []), !blocked);
 
   function insertPastedText(value: string) {
     if (!value) return;

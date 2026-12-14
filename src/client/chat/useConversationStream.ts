@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type Dispatch, type RefObject, type SetStateAction } from "react";
 import type { AgentStreamEvent, ChatMessage, ConversationStatus, ConversationView } from "../../shared/agent-types";
 import { api } from "../api";
+import { useThinkingPresentation } from "./useThinkingPresentation";
 import type { TaskProgress } from "./ToolCard";
 import { cancelVideoOverviews, respondToVideoOverview } from "./video-overview-client";
 
@@ -22,16 +23,17 @@ export function useConversationStream(input: {
   toast: (kind: "ok" | "error", text: string) => void;
 }) {
   const { activeId, activeIdRef, setView, setStatus, reloadView, reloadList, toast } = input;
-  const [reasoning, setReasoning] = useState("");
+  const { live: thinking, byMessage: completedThinking, append: appendThinking, clear: clearThinking,
+    finish: finishThinking, conclude: concludeThinking } = useThinkingPresentation();
   const [draft, setDraft] = useState("");
   const [plainStream, setPlainStream] = useState(false);
   const [compressing, setCompressing] = useState(false);
   const [progress, setProgress] = useState<Record<string, TaskProgress>>({});
 
   const clearOutput = useCallback(() => {
-    setReasoning("");
+    clearThinking();
     setDraft("");
-  }, []);
+  }, [clearThinking]);
 
   useEffect(() => {
     if (!activeId) {
@@ -61,13 +63,15 @@ export function useConversationStream(input: {
           setView((current) => current && current.id === activeId ? { ...current, contextSummary: { text: event.text, throughSeq: event.throughSeq } } : current);
           break;
         case "reasoning":
-          setReasoning((current) => current + event.text);
+          appendThinking(event.text);
           break;
         case "text_token":
+          finishThinking();
           setPlainStream(true);
           setDraft((current) => current + event.text);
           break;
         case "token":
+          finishThinking();
           setPlainStream(false);
           setDraft((current) => current + event.text);
           break;
@@ -81,7 +85,10 @@ export function useConversationStream(input: {
         case "message":
           if (event.message.conversationId !== activeId) break;
           // 已落库的助手消息接替临时输出。
-          if (event.message.role === "assistant") clearOutput();
+          if (event.message.role === "assistant") {
+            finishThinking(event.message.id);
+            setDraft("");
+          }
           setView((current) => current?.id === activeId
             ? { ...current, messages: upsert(current.messages, event.message) }
             : current);
@@ -96,7 +103,8 @@ export function useConversationStream(input: {
         case "done":
           cancelVideoOverviews(activeId);
           setStatus(event.status);
-          clearOutput();
+          concludeThinking();
+          setDraft("");
           // 画布指针、任务额度这些都不在事件里，落定后拉一次最稳
           void reloadView(activeId);
           void reloadList();
@@ -115,7 +123,7 @@ export function useConversationStream(input: {
       closed = true;
       close();
     };
-  }, [activeId, activeIdRef, reloadView, reloadList, toast, setView, setStatus, clearOutput]);
+  }, [activeId, activeIdRef, reloadView, reloadList, toast, setView, setStatus, clearOutput, appendThinking, finishThinking, concludeThinking]);
 
-  return { reasoning, draft, plainStream, compressing, progress, clearOutput, setDraft, setCompressing };
+  return { reasoning: thinking?.text ?? "", thinking, completedThinking, draft, plainStream, compressing, progress, clearOutput, setDraft, setCompressing };
 }
