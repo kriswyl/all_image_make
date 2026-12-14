@@ -1,3 +1,4 @@
+import { AppError } from "./app-error.js";
 import { DatabaseSync } from "node:sqlite";
 import { BUILTIN_STYLE_PRESETS, type StylePreset, type StylePresetInput } from "../shared/style-presets.js";
 import fs from "node:fs";
@@ -10,6 +11,7 @@ import { SkillStore } from "./skill-store.js";
 import { ExecutionStore } from "./execution-store.js";
 import { PresentationSpecStore } from "./presentation-spec-store.js";
 import type { CandidateMeta, PendingPublish } from "../shared/document-publish.js";
+import { ProjectRepository } from "./db-projects.js";
 import { BoardRepository } from "./db-board.js";
 import { CanvasTemplateRepository, type CreateCanvasTemplateInput } from "./db-canvas-templates.js";
 import {
@@ -89,6 +91,7 @@ export class AppDatabase {
   private readonly assets: AssetRepository;
   private readonly config: ConfigurationRepository;
   private readonly documents: DocumentRepository;
+  readonly projects: ProjectRepository;
   private readonly conversations: ConversationRepository;
   private readonly conversationMessages: ConversationMessageRepository;
   readonly workflows: WorkflowStore;
@@ -129,6 +132,7 @@ export class AppDatabase {
     this.executions = new ExecutionStore(this.db);
     this.specs = new PresentationSpecStore(this.db);
     this.documents = new DocumentRepository(this.db, () => this.documentsDir, this.specs);
+    this.projects = new ProjectRepository(this.db);
     this.conversations = new ConversationRepository(this.db);
     this.conversationMessages = new ConversationMessageRepository(this.db, this.conversations, this.documents, () => this.documentsDir);
     this.assets = new AssetRepository(this.db, this.defaultAssetsDir, this.thumbsDir);
@@ -296,6 +300,10 @@ export class AppDatabase {
   /** Global image-confirm policy; the composer no longer exposes a per-conversation switch. */
   setAllImageConfirmPolicy(policy: "batch_only" | "always") {
     return this.conversations.setAllImageConfirmPolicy(policy);
+  }
+
+  get isClosed(): boolean {
+    return !this.db.isOpen;
   }
 
   close() {
@@ -670,6 +678,19 @@ export class AppDatabase {
     return this.assets.setAssetThumbPath(assetId, thumbPath);
   }
 
+  /** 先限制扫描行数，再筛位图。整页都是音视频时也要推进游标。 */
+  listThumbnailPage(beforeRowid: number | null, limit: number) {
+    const rows = this.db.prepare(`
+      SELECT rowid, id, lower(mime_type) IN ('image/jpeg', 'image/png', 'image/webp') AS bitmap
+      FROM assets WHERE rowid < ?
+      ORDER BY rowid DESC LIMIT ?
+    `).all(beforeRowid ?? Number.MAX_SAFE_INTEGER, limit) as DbRow[];
+    return {
+      ids: rows.filter(row => row.bitmap).map(row => String(row.id)),
+      nextRowid: rows.length === limit ? Number(rows[rows.length - 1].rowid) : null,
+    };
+  }
+
   listAssets(taskId: string): AssetRow[] {
     return this.assets.listAssets(taskId);
   }
@@ -712,6 +733,10 @@ export class AppDatabase {
   // ── 对话式 Agent（AGENT_PLAN.md §5） ──────────────────────────────────────
 
   createConversation(input: CreateConversationInput): Conversation {
+    if (input.projectId) {
+      if (input.workspaceId) throw new AppError("PROJECT_WORKSPACE_INVALID", "不能同时选择项目和本地工作区", 400);
+      this.projects.requireActive(input.projectId);
+    }
     return this.conversations.createConversation(input);
   }
 
@@ -1657,6 +1682,14 @@ export class AppDatabase {
   }
 
   /** AssetRow → 前端用的 Asset。Agent 的画布徽章、附件条也走这一份，别各写一遍 */
+  projectAssetPage(projectId: string, options: { kind: "all" | "image" | "video" | "audio"; query: string; limit: number; offset: number }) {
+    const rows = this.projects.assetRows(projectId, { ...options, limit: options.limit + 1 });
+    return {
+      items: rows.slice(0, options.limit).map(row => this.assetView(this.assets.assetFromRow(row))),
+      hasMore: rows.length > options.limit,
+    };
+  }
+
   assetView(asset: AssetRow): Asset {
     return this.assets.assetView(asset);
   }

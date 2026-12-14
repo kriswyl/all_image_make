@@ -1,3 +1,4 @@
+import { GEMINI_OMNI_VIDEO_ADAPTER, geminiOmniVideoParameters } from "../shared/gemini-omni-video.js";
 import { resolveMinimaxMode, videoRatioIsAdaptive } from "../shared/video-modes.js";
 import { normalizeAspectFields } from "../shared/channel-fields.js";
 import { VIDEO_DEFAULTS } from "../shared/video-capabilities.js";
@@ -5,6 +6,7 @@ import crypto from "node:crypto";
 import { DEFAULT_IMAGE_SIZE, MAX_INLINE_MEDIA_CHARS, normalizeImageSize, VIDEO_MEDIA_FIELDS } from "../shared/types.js";
 import { isImageAdapter, isVideoAdapter } from "../shared/kinds.js";
 import type { GenerationInput, RequestDiagnosticTrace, Task } from "../shared/types.js";
+import { fetchTimedLyrics, lyricsAlignSpec } from "./lyrics-align.js";
 import type { SunoTaskMeta } from "../shared/suno.js";
 import { SEEDREAM_ADAPTER, SEEDREAM_DEFAULT_WATERMARK, seedreamSize } from "../shared/seedream.js";
 import { seedreamResultMeta } from "./seedream-result.js";
@@ -208,6 +210,14 @@ export class TaskRunner {
     if (input.prompt.length > 20000) throw new AppError("INVALID_INPUT", "提示词不能超过 20000 个字符", 400);
     const rawSize = JSON.stringify(input.rawParameters ?? {}).length;
     if (rawSize > 65536) throw new AppError("INVALID_INPUT", "高级参数不能超过 64 KB", 400);
+    if (channel.adapterType === GEMINI_OMNI_VIDEO_ADAPTER) {
+      try {
+        const settings = geminiOmniVideoParameters({ ...input, aspectRatio: normalizeAspectFields(channel.adapterType, input).aspectRatio });
+        input.duration = Number(settings.seconds);
+        input.resolution = settings.resolution;
+        input.aspectRatio = settings.aspect_ratio;
+      } catch (error) { throw new AppError("INVALID_INPUT", error instanceof Error ? error.message : "Gemini Omni 视频参数无效", 400); }
+    }
     if (channel.adapterType === "minimax-video") {
       const mode = input.minimaxVideoMode ?? resolveMinimaxMode(input.minimaxVideoMedia,
         (referenceVideoUpload ? 1 : 0) + (referenceVideoUploads?.length ?? 0));
@@ -238,7 +248,8 @@ export class TaskRunner {
       input.watermark ??= SEEDREAM_DEFAULT_WATERMARK;
     }
     // 补默认值要早于落库：落进 tasks.input 的那份才是重试 / 崩溃恢复会重放的
-    input.imageSize = resolveImageSize(channel.adapterType, input.imageSize, this.db.getSetting("geminiImageSize"));
+    input.imageSize = resolveImageSize(channel.adapterType, input.imageSize,
+      input.bananaOptions?.layers === "svg" ? "2K" : this.db.getSetting("geminiImageSize"));
     const id = crypto.randomUUID();
     const stored = await this.inputFiles.persist(id, input, channel, {
       images: uploads, mask: maskUpload,
@@ -376,7 +387,9 @@ export class TaskRunner {
         const references = input.referenceImages?.length ?? (input.referenceImage ? 1 : 0);
         this.updateTask(taskId, { remoteMeta: JSON.stringify({ seedream: seedreamResultMeta(result.payload, references) }) });
       }
-      await this.outputFiles.saveSynchronous(taskId, result.payload, channel, input.prompt)
+      await this.outputFiles.saveSynchronous(taskId, result.payload, channel, input.prompt,
+        channel.adapterType === SEEDREAM_ADAPTER && input.seedreamOptions?.layerDecomposition === true,
+        { model: input.model, imageSize: input.imageSize })
         .finally(() => this.archiveOutputs(taskId));
       if (this.db.getTaskRow(taskId)?.status !== "submitting") return;
       this.updateTask(taskId, { status: "succeeded", progress: 100, finishedAt: new Date().toISOString() });
@@ -419,7 +432,7 @@ export class TaskRunner {
     }
     if (task.errorCode === "SUBMISSION_UNKNOWN") throw new AppError("SUBMISSION_UNKNOWN", "上游可能已接收该任务，请先到渠道核对提交结果", 409);
     if (!isTerminalStatus(task.status)) throw new AppError("TASK_IN_FLIGHT", "任务正在处理，请等待结果", 409);
-    if (task.errorCode === "VIDEO_TIMEOUT") return this.continuePolling(taskId);
+    if (task.errorCode === "VIDEO_TIMEOUT" || this.canRetryVideoDownload(task)) return this.continuePolling(taskId);
     const stored = JSON.parse(task.inputJson) as StoredGenerationInput;
     const { input, videos: storedVideos, audios: storedAudios } = await this.inputFiles.restore(stored);
     const referenceVideoUploads = [];
@@ -432,10 +445,15 @@ export class TaskRunner {
     }, [], undefined, privateTask ? "conversation" : "public", task.ownerConversationId ?? undefined);
   }
 
+  private canRetryVideoDownload(task: TaskRow) {
+    return task.status === "failed" && task.errorCode === "ASSET_DOWNLOAD_FAILED" && Boolean(task.remoteTaskId)
+      && isVideoAdapter(this.db.getChannel(task.channelId)?.adapterType ?? "");
+  }
+
   continuePolling(taskId: string): Task {
     const task = this.requireTask(taskId);
     if (task.remoteTaskId && (task.status === "running" || task.status === "succeeded")) return this.db.getTaskView(taskId)!;
-    if (!task.remoteTaskId || task.errorCode !== "VIDEO_TIMEOUT") {
+    if (!task.remoteTaskId || (task.errorCode !== "VIDEO_TIMEOUT" && !this.canRetryVideoDownload(task))) {
       throw new AppError("TASK_NOT_RESUMABLE", "该任务无法继续查询", 409);
     }
     const channel = this.requireChannel(task.channelId);
@@ -727,7 +745,8 @@ export class TaskRunner {
             );
           }
           // 下载失败时会把产物链接带进报错，方便手动打开核对
-          await this.outputFiles.saveResults(localTaskId, chosen, channel)
+          const taskInput = JSON.parse(this.db.getTaskRow(localTaskId)?.inputJson ?? "{}") as StoredGenerationInput;
+          await this.outputFiles.saveResults(localTaskId, chosen, channel, 0, { model: taskInput.model, imageSize: taskInput.imageSize })
             .finally(() => this.archiveOutputs(localTaskId));
           if (this.db.getTaskRow(localTaskId)?.status !== "running") return;
           this.updateTask(localTaskId, { status: "succeeded", progress: 100, finishedAt: new Date().toISOString() });
@@ -835,6 +854,11 @@ export class TaskRunner {
       if (saved >= expected) break;
       if (item.remoteClipId && existing.has(item.remoteClipId)) continue;
       try {
+        if (!item.timedLyrics && item.remoteClipId && lyricsAlignSpec(channel.adapterType)) {
+          const timed = await fetchTimedLyrics(channel, key, primaryId, item.remoteClipId);
+          if (!running()) return;
+          if (timed) item.timedLyrics = timed;
+        }
         await this.outputFiles.saveResults(taskId, [item], channel, saved);
         if (item.remoteClipId && item.suno) tracks.set(item.remoteClipId, { ...item.suno, clipId: item.remoteClipId });
         if (item.remoteClipId) existing.add(item.remoteClipId);
@@ -877,9 +901,14 @@ export class TaskRunner {
 }
 
 function truncatePayload(payload: unknown) {
-  const json = JSON.stringify(payload);
+  let compacted = false;
+  const json = JSON.stringify(payload, (_key, value: unknown) => {
+    if (typeof value !== "string" || value.length <= 50_000) return value;
+    compacted = true;
+    return `[large value omitted: ${value.length} characters]`;
+  });
   if (json === undefined) return null;
-  if (json.length <= 50000) return payload;
+  if (json.length <= 50000) return compacted ? JSON.parse(json) as unknown : payload;
   return { truncated: true, preview: json.slice(0, 50000) };
 }
 

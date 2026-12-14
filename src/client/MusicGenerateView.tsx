@@ -10,10 +10,13 @@ import { ChannelPicker } from "./chat/ChannelPicker";
 import { ModelPicker } from "./chat/ModelPicker";
 import { SelectMenu } from "./ui/SelectMenu";
 import { formatDuration, usePersistentState } from "./task-ui";
-import type { Channel, MusicMode, Task } from "../shared/types";
+import type { Asset, Channel, MusicMode, Task } from "../shared/types";
 import type { Toast } from "./app-shared";
 import { MusicResultWorkspace } from "./views/MusicResultWorkspace";
 import { MusicLyricsDialog } from "./views/MusicLyrics";
+import { musicPlayer } from "./music-player";
+import { useWorkspaceActive } from "./WorkspaceSurface";
+import { MusicFullscreen, MusicPlayerBar, MusicQueue } from "./views/MusicPlayerViews";
 import { isSunoSong, isSunoV6Version, SUNO_DAMOBI_MODEL, SUNO_TARGET_DURATIONS, SUNO_V6_DEFAULT, SUNO_V6_VERSIONS, type SunoSourceSelection } from "../shared/suno";
 import "./views/music-workbench.css";
 
@@ -134,6 +137,40 @@ export function MusicGenerateView(props: {
   const taskVersionLabel = typeof taskVersion === "string"
     ? ([...SUNO_V6_VERSIONS, ...MUSIC_VERSION_SPECS].find((item) => item.value === taskVersion)?.label ?? taskVersion)
     : undefined;
+
+  /**
+   * 收藏和播放器的界面状态放在页面这一层（而不是结果区里），
+   * 因为完整播放器也要用它们——放在结果区里播放器就拿不到了。
+   * 收藏持久化到本地，切任务、刷新都不会丢。
+   */
+  const [favorites, setFavorites] = usePersistentState<string[]>("musicFavorites", []);
+  const favoriteSet = useMemo(() => new Set(favorites), [favorites]);
+  const [fullscreen, setFullscreen] = useState(false);
+  const [lyricsVisible, setLyricsVisible] = useState(true);
+  const [queueOpen, setQueueOpen] = useState(false);
+  // 让迷你播放器在切回音乐页时恢复显示（用户之前可能手动隐藏过）
+  const active = useWorkspaceActive();
+  useEffect(() => {
+    if (active) musicPlayer.setMiniHidden(false);
+    else {
+      setFullscreen(false);
+      setQueueOpen(false);
+    }
+  }, [active]);
+
+  function toggleFavorite(asset: Asset) {
+    setFavorites((current) => current.includes(asset.id)
+      ? current.filter((id) => id !== asset.id)
+      : [...current, asset.id]);
+  }
+
+  async function downloadTrack(asset: Asset) {
+    try {
+      if (await api.downloadAsset(asset)) props.onToast("success", "音乐已保存");
+    } catch (error) {
+      props.onToast("error", error instanceof Error ? error.message : "下载失败");
+    }
+  }
 
   const songOptions = useMemo(() => {
     const seen = new Set<string>();
@@ -605,17 +642,32 @@ export function MusicGenerateView(props: {
             task={resultTask}
             tasks={props.tasks}
             versionLabel={taskVersionLabel}
+            lyricsVisible={lyricsVisible}
             onUseTrack={startFromTrack}
             onDiagnostics={props.onDiagnostics}
             onTask={props.onTask}
             onSelectTask={props.onSelectTask}
             onToast={props.onToast}
+            favorites={favoriteSet}
+            onToggleFavorite={toggleFavorite}
           />
           {custom && prompt.trim() ? (
             <MusicLyricsDialog dialogRef={lyricsPreviewRef} label="预览歌词" title={title.trim() || "预览歌词"} lyrics={prompt} />
           ) : null}
         </div>
       )}
+      {active && fullscreen ? <MusicFullscreen onClose={() => setFullscreen(false)} /> : null}
+      {active && queueOpen ? <MusicQueue onClose={() => setQueueOpen(false)} /> : null}
+      {/* 完整播放器只在音乐页出现；别的页面由 App 挂迷你播放器 */}
+      <MusicPlayerBar
+        favorites={favoriteSet}
+        onToggleFavorite={toggleFavorite}
+        onDownload={downloadTrack}
+        onOpenFullscreen={() => setFullscreen(true)}
+        onOpenQueue={() => setQueueOpen((value) => !value)}
+        lyricsVisible={lyricsVisible}
+        onToggleLyrics={() => setLyricsVisible((value) => !value)}
+      />
     </div>
   );
 }

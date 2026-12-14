@@ -2,6 +2,21 @@ import type { DatabaseSync } from "node:sqlite";
 import { isAudioAsset, isImageAsset, type Asset } from "../shared/types.js";
 import { now, type DbRow } from "./db-row.js";
 
+import type { TimedLyrics } from "../shared/lyrics-timing.js";
+
+function readTimedLyrics(raw: unknown): TimedLyrics | null {
+  if (typeof raw !== "string" || !raw) return null;
+  try {
+    const value = JSON.parse(raw) as TimedLyrics;
+    if (value.source !== "generated" && value.source !== "aligned") return null;
+    return Array.isArray(value.lines) && value.lines.length && value.lines.every(line =>
+      typeof line.text === "string" && line.text.trim() && Number.isFinite(line.startS) && line.startS >= 0 &&
+      Number.isFinite(line.endS) && line.endS >= line.startS) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
 export interface AssetRow {
   id: string; taskId: string; fileName: string; mimeType: string; byteSize: number; relativePath: string;
   /** 该产物所在目录：用户换过素材目录后，老记录仍指向写入时的目录 */
@@ -12,6 +27,7 @@ export interface AssetRow {
   /** 音乐产物的歌名 / 歌词 / 曲风 / Suno custom_id；图片/视频为空串 */
   title: string;
   lyrics: string;
+  timedLyrics: TimedLyrics | null;
   tags: string;
   remoteClipId: string;
   createdAt: string;
@@ -31,6 +47,7 @@ export type InsertAssetInput = {
   /** 音乐产物的歌名 / 歌词 / 曲风 / Suno custom_id；图片/视频留空 */
   title?: string | null;
   lyrics?: string | null;
+  timedLyrics?: TimedLyrics | null;
   tags?: string | null;
   remoteClipId?: string | null;
 };
@@ -61,12 +78,12 @@ export class AssetRepository {
 
   insertAsset(asset: InsertAssetInput) {
     this.db.prepare(`
-      INSERT INTO assets (id, task_id, file_name, mime_type, byte_size, relative_path, base_dir, sha256, duration, thumb_path, title, lyrics, tags, remote_clip_id, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO assets (id, task_id, file_name, mime_type, byte_size, relative_path, base_dir, sha256, duration, thumb_path, title, lyrics, timed_lyrics, tags, remote_clip_id, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       asset.id, asset.taskId, asset.fileName, asset.mimeType, asset.byteSize, asset.relativePath,
       asset.baseDir, asset.sha256, asset.duration ?? null, asset.thumbPath ?? "", asset.title ?? "",
-      asset.lyrics ?? "", asset.tags ?? "", asset.remoteClipId ?? "", now(),
+      asset.lyrics ?? "", asset.timedLyrics ? JSON.stringify(asset.timedLyrics) : null, asset.tags ?? "", asset.remoteClipId ?? "", now(),
     );
   }
 
@@ -94,9 +111,11 @@ export class AssetRepository {
       thumbUrl: isImageAsset(asset) || (isAudioAsset(asset) && Boolean(asset.thumbPath))
         ? `/api/assets/${asset.id}/thumb`
         : null,
+      previewUrl: ["image/jpeg", "image/png", "image/webp"].includes(asset.mimeType) ? `/api/assets/${asset.id}/preview` : null,
       duration: asset.duration,
       title: asset.title || null,
       lyrics: asset.lyrics || null,
+      timedLyrics: asset.timedLyrics,
       tags: asset.tags || null,
       remoteClipId: asset.remoteClipId || null,
       createdAt: asset.createdAt,
@@ -113,6 +132,7 @@ export class AssetRepository {
       thumbPath: row.thumb_path == null ? "" : String(row.thumb_path),
       title: row.title == null ? "" : String(row.title),
       lyrics: row.lyrics == null ? "" : String(row.lyrics),
+      timedLyrics: readTimedLyrics(row.timed_lyrics),
       tags: row.tags == null ? "" : String(row.tags),
       remoteClipId: row.remote_clip_id == null ? "" : String(row.remote_clip_id),
       createdAt: String(row.created_at),

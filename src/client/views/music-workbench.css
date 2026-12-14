@@ -1,5 +1,10 @@
 .music-workbench-page.generate-page {
-  min-height: max(100%, 540px);
+  container: music-workbench / inline-size;
+  height: 100%;
+  min-height: 0;
+  gap: 10px;
+  padding-bottom: 12px;
+  overflow: hidden;
 }
 
 .music-workbench {
@@ -658,6 +663,90 @@
   font-size: 11px;
 }
 
+/*
+ * ── 自绘进度条 ────────────────────────────────────────────────────────────
+ *
+ * 外层是 22px 高的命中区（轨道本身只有 4px，细轨道很难点中），
+ * 轨道和滑块都画在里面的伪元素上。
+ *
+ * 已播比例用 `transform: scaleX()` 而不是改 `width`：前者走合成层，
+ * 播放时每帧更新也不会触发重排。
+ */
+.music-progress {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  cursor: pointer;
+  touch-action: none;
+}
+.music-progress.is-disabled { cursor: default; }
+.music-progress:focus-visible { outline: none; }
+.music-progress:focus-visible .music-progress-rail { box-shadow: 0 0 0 3px var(--accent-soft); }
+
+.music-progress-rail {
+  position: absolute;
+  inset-block-start: 50%;
+  inset-inline: 0;
+  height: 4px;
+  overflow: hidden;
+  background: var(--line-strong);
+  border-radius: var(--radius-pill);
+  transform: translateY(-50%);
+}
+
+.music-progress-fill,
+.music-progress-hover {
+  position: absolute;
+  inset: 0;
+  background: var(--accent);
+  transform-origin: left center;
+}
+.music-progress-hover { opacity: .32; }
+
+.music-progress-thumb {
+  position: absolute;
+  inset-block-start: 50%;
+  width: 10px;
+  height: 10px;
+  margin-block-start: -5px;
+  margin-inline-start: -5px;
+  background: var(--accent);
+  border-radius: 50%;
+  /* 平时不显示，悬停或拖拽时才出现——静止时轨道更干净 */
+  opacity: 0;
+  transform: scale(.6);
+  transition: opacity var(--dur-2) var(--ease-out), transform var(--dur-2) var(--ease-out);
+}
+.music-progress:hover .music-progress-thumb,
+.music-progress.is-dragging .music-progress-thumb,
+.music-progress:focus-visible .music-progress-thumb { opacity: 1; transform: scale(1); }
+.music-progress.is-dragging .music-progress-thumb { transform: scale(1.15); }
+
+/* 悬停时间点：跟着指针走，夹在轨道上方 */
+.music-progress-tip {
+  position: absolute;
+  inset-block-end: calc(50% + 8px);
+  padding: 2px 6px;
+  color: var(--accent-contrast);
+  background: var(--accent);
+  border-radius: 5px;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+  transform: translateX(-50%);
+}
+.music-progress.is-disabled .music-progress-tip { display: none; }
+
+/* 播放态：封面轻微呼吸，播放按钮保持实心但带一圈呼吸环 */
+.music-workbench-cover.is-playing img,
+.music-workbench-cover.is-playing .music-record { animation: music-cover-breathe 3.2s var(--ease-in-out) infinite; }
+
+@keyframes music-cover-breathe {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.035); }
+}
+
 .music-track-details {
   display: flex;
   min-height: 116px;
@@ -718,33 +807,34 @@
 .music-lyrics-sheet {
   display: grid;
   max-width: 42rem;
-  gap: 14px;
+  gap: 2px;
 }
 
-.music-lyric-section {
-  display: grid;
-  gap: 5px;
-  padding-inline-start: 11px;
-  border-inline-start: 1px solid var(--line-strong);
+/*
+ * 逐行歌词：每行独立成段，这样高亮和自动滚动才有落点。
+ * 已唱过的行降到次级色，当前行加深加粗——像播放器里跟着走的那一行。
+ */
+.music-lyric-line {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  transition: color var(--dur-2) var(--ease-out), opacity var(--dur-2) var(--ease-out);
 }
+.music-lyric-line.is-past { color: var(--muted); }
+.music-lyric-line.is-active { color: var(--ink); font-weight: 620; }
 
 .music-lyric-label {
-  justify-self: start;
-  margin: 0;
+  display: block;
+  width: fit-content;
+  margin: 10px 0 4px;
   padding: 2px 7px;
   color: var(--ink-soft);
   background: var(--surface-soft);
   border-radius: 5px;
   font-size: 11px;
   font-weight: 650;
-}
-
-.music-lyric-lines {
-  margin: 0;
-  font-size: 14px;
-  line-height: 1.7;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
 }
 
 .music-track-facts {
@@ -866,21 +956,399 @@
   .music-dock-end .music-play-time { display: none; }
 }
 
-@container (max-width: 770px) {
-  .music-workbench-page.generate-page {
-    height: auto;
-    min-height: 100%;
-  }
+/* dock 里的进度条只占一小段，把宽度让给音量和时间 */
+.music-dock-end .music-progress { flex: 0 1 180px; }
 
+/*
+ * 减弱动态效果：封面不再呼吸，歌词高亮和滑块直接切换不做过渡。
+ * 「跟着播放逐句高亮」在用户明确不想看动画时仍然保留——它是内容提示，
+ * 不是装饰性动效，只是去掉了颜色渐变的过程。
+ */
+@media (prefers-reduced-motion: reduce) {
+  .music-workbench-cover.is-playing img,
+  .music-workbench-cover.is-playing .music-record { animation: none; }
+  .music-lyric-line,
+  .music-progress-thumb { transition: none; }
+}
+
+/* ══════════════════════════════════════════════════════════════════════════
+   试听工作区重构：沉浸式试听 + 曲目列表 + 三种播放器形态
+   下面这些规则覆盖上面同名的旧样式（.music-track-hero / .music-player-dock 等）。
+   ══════════════════════════════════════════════════════════════════════════ */
+
+/* ── 整体布局：左侧配置区收窄到 320–360px，右侧试听区吃掉剩余宽度 ── */
+.music-workbench {
+  grid-template-columns: clamp(286px, 31cqw, 352px) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  min-width: 0;
+  gap: 14px;
+}
+.music-workbench .music-result-workbench {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  box-shadow: none;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+}
+
+.music-result-content {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  gap: 8px;
+  padding: 0 12px 12px;
+  overflow: hidden;
+}
+.music-result-content > :not(.music-stage) { flex: 0 0 auto; }
+.music-result-content .music-task-note { margin: 0; }
+
+/* 顶部「本次生成」那一行：去掉多余分割线，只留标题和操作 */
+.music-result-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 18px 10px;
+  border-bottom: 0;
+}
+.music-result-header h2 { font-size: 13px; font-weight: 620; color: var(--ink-soft); }
+.music-result-actions { margin-inline-start: auto; display: flex; align-items: center; gap: 4px; }
+/* 双 Tab 已移除：两首歌现在是下面的曲目列表 */
+.music-track-switch { display: none; }
+
+/* The tint belongs to the listening surface only, independent of player and track list. */
+.music-stage,
+.music-fullscreen-body {
+  color: var(--music-stage-ink, var(--ink));
+  background:
+    radial-gradient(ellipse at 10% 12%, var(--music-stage-start, var(--surface-hover)), transparent 80%),
+    var(--music-stage-end, var(--surface-soft));
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+
+.music-result-content .music-stage {
+  display: flex;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  container-type: size;
+  padding: clamp(10px, 3cqw, 24px);
+  overflow: hidden;
+}
+.music-stage-layout {
+  display: grid;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  grid-template-columns: min(44cqw, max(128px, calc(100cqh - 88px)), 288px) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  gap: clamp(12px, 4cqw, 32px);
+}
+.music-stage.is-lyrics-hidden .music-stage-layout { grid-template-columns: minmax(0, 1fr); }
+.music-stage-cover {
+  container-type: size;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 10px;
+  min-width: 0;
+  min-height: 0;
+}
+.music-stage.is-lyrics-hidden .music-stage-cover { align-items: center; text-align: center; }
+.music-stage .music-workbench-cover.is-large {
+  width: min(100%, 288px, max(1px, calc(100cqh - 100px)));
+  aspect-ratio: 1;
+  border-radius: 10px;
+  background: var(--surface-soft);
+  box-shadow: 0 10px 24px -17px #18203365;
+}
+.music-stage .music-workbench-cover.is-large img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.music-stage-info { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; min-width: 0; max-width: 100%; }
+.music-stage-info h3 {
+  display: -webkit-box;
+  margin: 0;
+  overflow: hidden;
+  font-size: clamp(16px, 1.7vw, 24px);
+  font-weight: 680;
+  line-height: 1.3;
+  letter-spacing: -.02em;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.music-stage-meta,
+.music-stage-tags { margin: 0; color: var(--music-stage-muted, var(--muted)); font-size: 12px; }
+.music-stage-meta { display: flex; min-width: 0; gap: 2px 8px; }
+.music-stage-meta > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.music-stage-meta > span + span { flex: 0 0 auto; }
+.music-stage-tags { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.music-stage-lyrics {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+.music-stage-lyrics .music-lyrics-text {
+  flex: 1 1 0;
+  position: relative;
+  min-height: 0;
+  max-height: none;
+  padding: 2px 6px 10px 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--music-stage-muted, var(--muted)) 28%, transparent) transparent;
+}
+.music-stage-lyrics .music-lyrics-sheet { gap: 6px; max-width: none; }
+.music-stage-lyrics .music-lyric-line {
+  font-size: clamp(14px, 1.35vw, 18px);
+  line-height: 1.7;
+}
+.music-stage-lyrics .music-lyric-line,
+.music-stage-lyrics .music-no-lyrics,
+.music-fullscreen-lyrics .music-no-lyrics { color: var(--music-stage-muted, var(--ink-soft)); }
+.music-stage-lyrics .music-lyric-line.is-active,
+.music-stage-lyrics .music-lyric-line.is-clickable:hover { color: var(--music-stage-ink, var(--ink)); }
+.music-stage-lyrics .music-lyric-line.is-active { font-weight: 680; }
+.music-lyric-line.is-stanza-start { margin-top: 10px; }
+.music-lyric-line.is-stanza-start .music-lyric-label { margin-top: 0; }
+.music-lyric-line.is-clickable { cursor: pointer; }
+
+/* ── 曲目列表 ────────────────────────────────────────────────────────── */
+.music-result-content .music-track-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  padding: 4px;
+  background: var(--surface-soft);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.music-track-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 10px;
+  transition: background var(--dur-2) var(--ease-out);
+}
+.music-track-row:hover { background: var(--surface-hover); }
+.music-track-row.is-active { background: color-mix(in srgb, var(--ink) 7%, var(--surface-soft)); }
+.music-track-row-main {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  align-items: center;
+  gap: 12px;
+  padding: 0;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  text-align: start;
+}
+.music-track-row-cover {
+  position: relative;
+  display: grid;
+  flex: 0 0 44px;
+  width: 44px;
+  height: 44px;
+  place-items: center;
+  overflow: hidden;
+  background: var(--surface-soft);
+  border-radius: 8px;
+}
+.music-track-row-cover img { width: 100%; height: 100%; object-fit: cover; }
+.music-track-row-fallback { width: 100%; height: 100%; background: var(--line); }
+.music-playing-mark { position: absolute; inset: 0; margin: auto; background: #0009; color: white; border-radius: 4px; }
+.music-queue { width: min(390px, 90vw); max-height: 65vh; overflow: auto; color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-card); }
+.music-queue::backdrop { background: #0005; }
+.music-queue > * { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.music-queue-item { flex: 1; text-align: start; color: inherit; background: transparent; padding: 10px; border: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.music-queue-item[aria-current=true] { color: var(--accent); font-weight: bold; }
+.music-track-row-text { display: grid; flex: 1 1 auto; min-width: 0; grid-template-columns: minmax(0, 1fr); gap: 2px; }
+.music-track-row-title { overflow: hidden; font-size: 14px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.music-track-row-meta { display: flex; gap: 8px; color: var(--muted); font-size: 11.5px; }
+.music-track-row-meta > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.music-track-row-version {
+  flex: none;
+  padding: 0 5px;
+  color: var(--ink-soft);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  font-variant-numeric: tabular-nums;
+}
+.music-track-row-actions { display: flex; flex: none; align-items: center; gap: 1px; }
+.music-track-row-actions .icon-button { color: var(--muted); }
+.music-track-row-actions .icon-button:hover,
+.music-track-row-actions .icon-button.is-on { color: var(--ink); }
+
+/* ── 完整播放器（音乐页底部） ────────────────────────────────────────── */
+.music-player-bar {
+  flex: 0 0 auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) minmax(0, 1fr);
+  align-items: center;
+  gap: 18px;
+  padding: 10px 18px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.music-player-left,
+.music-player-right { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.music-player-right { justify-content: flex-end; }
+.music-player-cover {
+  display: grid;
+  flex: none;
+  place-items: center;
+  overflow: hidden;
+  color: var(--muted);
+  background: var(--surface-soft);
+  border-radius: 8px;
+}
+.music-player-cover.is-small { width: 44px; height: 44px; }
+.music-player-cover.is-large { width: min(42vh, 440px); aspect-ratio: 1; border-radius: 16px; }
+.music-player-cover img { width: 100%; height: 100%; object-fit: contain; }
+.music-player-title { display: grid; min-width: 0; gap: 1px; }
+.music-player-title strong { overflow: hidden; font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
+.music-player-title small { overflow: hidden; color: var(--muted); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.music-player-center { display: grid; gap: 6px; min-width: 0; }
+.music-player-buttons { display: flex; align-items: center; justify-content: center; gap: 4px; }
+.music-play-button.is-primary { width: 40px; height: 40px; flex-basis: 40px; }
+.music-player-progress { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.music-player-progress .music-play-time { flex: none; min-width: 34px; text-align: center; }
+.music-player-volume { display: flex; align-items: center; gap: 6px; width: min(100%, 140px); }
+.music-player-volume input[type="range"] { flex: 1 1 auto; min-width: 0; accent-color: var(--accent); }
+.music-player-lyric-glyph { font-size: 12px; font-weight: 700; }
+
+/* ── 迷你播放器（其他工作区右下角悬浮） ──────────────────────────────── */
+.music-mini-player {
+  position: fixed;
+  inset-block-end: 16px;
+  inset-inline-end: 16px;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(340px, calc(100vw - 32px));
+  padding: 8px 10px 10px;
+  overflow: hidden;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: var(--shadow-card);
+}
+.music-mini-main { display: flex; min-width: 0; align-items: center; gap: 10px; padding: 0; color: inherit; background: transparent; border: 0; text-align: start; }
+.music-mini-title { display: grid; min-width: 0; gap: 1px; }
+.music-mini-title strong { overflow: hidden; font-size: 12.5px; text-overflow: ellipsis; white-space: nowrap; }
+.music-mini-title small { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.music-mini-actions { display: flex; flex: none; align-items: center; gap: 1px; }
+.music-mini-progress { position: absolute; inset: auto 0 0; height: 2px; background: var(--line); }
+.music-mini-progress > div { height: 100%; background: var(--accent); transform-origin: left center; }
+
+/* ── 全屏音乐模式 ────────────────────────────────────────────────────── */
+.music-fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  padding: clamp(20px, 4vh, 48px) clamp(20px, 5vw, 72px) clamp(16px, 3vh, 32px);
+  color: var(--ink);
+  background: var(--surface);
+  animation: ui-fade-in var(--dur-3) var(--ease-out);
+}
+.music-fullscreen:focus { outline: none; }
+.music-fullscreen-close { position: absolute; inset-block-start: 16px; inset-inline-end: 16px; z-index: 2; }
+.music-fullscreen-body {
+  display: grid;
+  padding: clamp(18px, 4vw, 52px);
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+  gap: clamp(24px, 5vw, 80px);
+  align-items: center;
+  min-height: 0;
+}
+.music-fullscreen-cover { display: grid; justify-items: center; gap: 16px; min-width: 0; text-align: center; }
+.music-fullscreen-cover h2 { margin: 0; font-size: clamp(20px, 2.4vw, 32px); font-weight: 680; letter-spacing: -.02em; }
+.music-fullscreen-cover p { margin: 0; color: var(--music-stage-muted, var(--muted)); font-size: 13px; }
+.music-fullscreen-lyrics { min-width: 0; min-height: 0; }
+.music-fullscreen-lyrics .music-lyrics-text { max-height: min(62vh, 640px); scrollbar-width: none; background: transparent; border: 0; }
+.music-fullscreen-lyrics .music-lyrics-text::-webkit-scrollbar { display: none; }
+.music-fullscreen-lyrics .music-lyric-line { font-size: clamp(15px, 1.9vw, 24px); line-height: 1.8; color: var(--music-stage-muted, var(--ink-soft)); }
+.music-fullscreen-lyrics .music-lyrics-text.is-synced .music-lyric-line.is-active { color: var(--music-stage-ink, var(--ink)); font-weight: 680; }
+.music-fullscreen-controls { display: grid; gap: 10px; justify-items: center; padding-block-start: 18px; }
+.music-fullscreen-controls .music-player-progress { width: min(640px, 100%); }
+
+/* 旧 dock 已被完整播放器取代 */
+.music-player-dock { display: none; }
+/* 歌曲详情里的重复进度条已移除 */
+.music-track-details .music-inline-player { display: none; }
+
+@container music-workbench (max-width: 740px) {
   .music-workbench {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto;
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+    scrollbar-width: thin;
   }
+  .music-workbench .music-composer,
+  .music-workbench .music-result-workbench { flex: 0 0 auto; }
+  .music-workbench .music-composer { max-height: min(520px, 62dvh); }
+  .music-result-content .music-stage { flex: none; min-height: 0; height: clamp(240px, 47dvh, 360px); }
+  .music-player-bar { grid-template-columns: minmax(0, 1fr) auto; gap: 6px 10px; padding: 8px 10px; }
+  .music-player-center { grid-column: 1 / -1; grid-row: 2; }
+  .music-player-buttons { justify-content: center; }
+  .music-player-left, .music-player-right { gap: 4px; }
+  .music-player-left .music-player-cover { height: 34px; width: 34px; }
+  .music-player-bar .icon-button { width: 28px; height: 28px; }
+  .music-player-volume { width: 76px; gap: 2px; }
+}
 
-  .music-player-dock {
-    position: sticky;
-    bottom: 4px;
-    z-index: 3;
-    gap: 6px;
+@container music-workbench (max-width: 380px) {
+  .music-result-content { padding-inline: 8px; }
+  .music-track-row { gap: 2px; padding-inline: 4px; }
+  .music-track-row-main, .music-track-row-meta { gap: 4px; }
+  .music-track-row-cover { width: 36px; height: 36px; flex-basis: 36px; }
+  .music-track-row-actions .icon-button { width: 26px; min-width: 26px; height: 28px; }
+  .music-player-bar { grid-template-columns: minmax(0, 1fr); }
+  .music-player-center { grid-row: 2; }
+  .music-player-right { grid-row: 3; justify-content: center; }
+  .music-player-volume { width: 92px; }
+}
+
+@media (max-height: 670px) {
+  .music-workbench { grid-template-rows: minmax(400px, 1fr); overflow-y: auto; }
+  .music-workbench .music-result-workbench { min-height: 400px; }
+}
+
+@media (max-width: 700px) {
+  .music-fullscreen-body {
+    grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr);
+    min-height: 0;
+    gap: 12px;
+    padding: 12px;
   }
+  .music-fullscreen-cover h2 { font-size: 17px; overflow-wrap: anywhere; }
+  .music-fullscreen-cover .music-player-cover.is-large { width: min(100%, 180px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .music-fullscreen,
+  .music-stage-lyrics .music-lyric-line,
+  .music-track-row { transition: none; animation: none; }
 }

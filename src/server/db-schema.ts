@@ -61,6 +61,7 @@ export function initializeSchema(db: DatabaseSync, defaultAssetsDir: string): vo
         -- 音乐产物的歌名 / 歌词 / 曲风 / Suno custom_id；图片/视频为空
         title TEXT NOT NULL DEFAULT '',
         lyrics TEXT NOT NULL DEFAULT '',
+        timed_lyrics TEXT,
         tags TEXT NOT NULL DEFAULT '',
         remote_clip_id TEXT NOT NULL DEFAULT '',
         created_at TEXT NOT NULL
@@ -95,6 +96,13 @@ export function initializeSchema(db: DatabaseSync, defaultAssetsDir: string): vo
       CREATE TABLE IF NOT EXISTS local_workspaces (
         id TEXT PRIMARY KEY, name TEXT NOT NULL, directory TEXT NOT NULL UNIQUE
       );
+      CREATE TABLE IF NOT EXISTS local_projects (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        archived_at TEXT
+      );
       -- 对话式 Agent（AGENT_PLAN.md §5）。产物不复制，靠 task_id / asset_id 指向现有表
       CREATE TABLE IF NOT EXISTS conversations (
         id                   TEXT PRIMARY KEY,
@@ -104,6 +112,7 @@ export function initializeSchema(db: DatabaseSync, defaultAssetsDir: string): vo
         -- 无限画布线程指向的板 id；普通对话为 NULL
         board_id             TEXT,
         workspace_id         TEXT REFERENCES local_workspaces(id) ON DELETE SET NULL,
+        project_id           TEXT REFERENCES local_projects(id) ON DELETE SET NULL,
         brain_channel_id     TEXT NOT NULL,
         brain_model          TEXT NOT NULL,
         -- 已废弃：老版本的单图画布指针。只被下面那次回填读一次，新代码不读也不写。
@@ -466,6 +475,9 @@ export function initializeSchema(db: DatabaseSync, defaultAssetsDir: string): vo
     if (!columnsResult.some((col) => col.name === "title")) {
       db.exec("ALTER TABLE assets ADD COLUMN title TEXT NOT NULL DEFAULT ''");
     }
+    if (!columnsResult.some((col) => col.name === "timed_lyrics")) {
+      db.exec("ALTER TABLE assets ADD COLUMN timed_lyrics TEXT");
+    }
     if (!columnsResult.some((col) => col.name === "lyrics")) {
       db.exec("ALTER TABLE assets ADD COLUMN lyrics TEXT NOT NULL DEFAULT ''");
     }
@@ -624,6 +636,10 @@ export function initializeSchema(db: DatabaseSync, defaultAssetsDir: string): vo
     if (!conversationColumns.some((col) => col.name === "workspace_id")) {
       db.exec("ALTER TABLE conversations ADD COLUMN workspace_id TEXT REFERENCES local_workspaces(id) ON DELETE SET NULL");
     }
+    if (!conversationColumns.some((col) => col.name === "project_id")) {
+      db.exec("ALTER TABLE conversations ADD COLUMN project_id TEXT REFERENCES local_projects(id) ON DELETE SET NULL");
+    }
+    db.exec("CREATE INDEX IF NOT EXISTS conversations_project_idx ON conversations(project_id) WHERE project_id IS NOT NULL");
     if (!conversationColumns.some((col) => col.name === "deleted_at")) {
       db.exec("ALTER TABLE conversations ADD COLUMN deleted_at TEXT");
     }

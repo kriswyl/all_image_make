@@ -1,4 +1,5 @@
 import type { AdapterType } from "../shared/types.js";
+import { buildTimedLyrics, type TimedLyrics } from "../shared/lyrics-timing.js";
 import type { SunoTrackInfo } from "../shared/suno.js";
 import { extractVideoCandidates } from "./adapters.js";
 
@@ -33,6 +34,7 @@ export interface AsyncResult {
   /** 音乐标题 / 歌词 / 曲风 / Suno custom_id；视频/图片不用 */
   title?: string;
   lyrics?: string;
+  timedLyrics?: TimedLyrics;
   tags?: string;
   remoteClipId?: string;
   suno?: SunoTrackInfo;
@@ -269,6 +271,19 @@ function sunoTrackMetadata(track: Record<string, unknown>, metadata: Record<stri
   };
 }
 
+function sunoEmbeddedTimedLyrics(track: Record<string, unknown>, metadata: Record<string, unknown>): TimedLyrics | null {
+  const keys = ["aligned_words", "alignedWords", "timestamped_lyrics", "timed_lyrics", "lyrics_timeline", "timeline"];
+  for (const source of [track, metadata]) {
+    for (const key of keys) {
+      const value = source[key];
+      if (!Array.isArray(value)) continue;
+      const timed = buildTimedLyrics(value, "generated");
+      if (timed) return timed;
+    }
+  }
+  return null;
+}
+
 function sunoResults(payload: unknown): AsyncResult[] {
   const data = payload && typeof payload === "object"
     ? (payload as Record<string, unknown>).data
@@ -291,6 +306,7 @@ function sunoResults(payload: unknown): AsyncResult[] {
     remoteClipId: unknown,
     strong: boolean,
     suno?: SunoTrackInfo,
+    timedLyrics?: TimedLyrics | null,
   ) => {
     if (typeof url !== "string" || !/^https?:\/\//i.test(url) || url.includes("/api/forbidden")) return;
     const identity = typeof remoteClipId === "string" && remoteClipId ? remoteClipId : url;
@@ -305,6 +321,7 @@ function sunoResults(payload: unknown): AsyncResult[] {
       ...(typeof lyrics === "string" && lyrics.trim() && lyrics.trim() !== "[Instrumental]"
         ? { lyrics }
         : {}),
+      ...(timedLyrics ? { timedLyrics } : {}),
       ...(typeof tags === "string" && tags.trim() ? { tags } : {}),
       ...(typeof remoteClipId === "string" && remoteClipId ? { remoteClipId } : {}),
       strong,
@@ -330,12 +347,13 @@ function sunoResults(payload: unknown): AsyncResult[] {
       track.id,
       true,
       sunoTrackMetadata(track, metadata),
+      sunoEmbeddedTimedLyrics(track, metadata),
     );
   }
 
   // 没有 extend（或格式变了）时退回主歌曲；成功状态下同样会走到这里
   if (!tracks.length && sunoStatus(payload).status === "success") {
-    push(fileInfo.mp3Url, record.taskName, fileInfo.duration, fileInfo.bigUrl ?? fileInfo.cosUrl, null, null, record.custom_id, false);
+    push(fileInfo.mp3Url, record.taskName, fileInfo.duration, fileInfo.bigUrl ?? fileInfo.cosUrl, null, null, record.custom_id, false, undefined, sunoEmbeddedTimedLyrics(fileInfo, record));
   }
   return results;
 }
@@ -343,6 +361,14 @@ function sunoResults(payload: unknown): AsyncResult[] {
 export const ASYNC_PROVIDER_SPECS: Partial<Record<AdapterType, AsyncProviderSpec>> = {
   "wan-video": videoSpec((id) => `/api/v1/tasks/${id}`),
   "grok-video": videoSpec((id) => `/v1/videos/${id}`),
+  "gemini-omni-video": {
+    ...videoSpec(id => `/v1/videos/${encodeURIComponent(id)}`),
+    extractResults: (payload) => {
+      const result = payload as { video_url?: unknown; download_url?: unknown } | null;
+      const url = [result?.video_url, result?.download_url].find((value): value is string => typeof value === "string" && /^https?:\/\//i.test(value));
+      return url ? [{ kind: "video", url, strong: true }] : [];
+    },
+  },
   "minimax-video": {
     ...videoSpec((id) => `/v1/videos/${encodeURIComponent(id)}`),
     extractResults: (payload) => {

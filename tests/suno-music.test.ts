@@ -1,3 +1,8 @@
+import { DatabaseSync } from "node:sqlite";
+import { initializeSchema } from "../src/server/db-schema";
+import { AssetRepository } from "../src/server/db-assets";
+import { lyricsAlignSpec } from "../src/server/lyrics-align";
+import { activeLineIndex, buildTimedLyrics } from "../src/shared/lyrics-timing";
 import http from "node:http";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -22,7 +27,7 @@ const tracks = [
     title: "雨后的城",
     audio_url: "/audio/one.m4a",
     image_url: "/cover/one.png",
-    metadata: { duration: 183.52, tags: "民谣, 温暖", prompt: "[Verse]\n雨后的城，灯光慢慢亮" },
+    metadata: { aligned_words: [{ word: "雨后的城", startS: 4, endS: 6 }], duration: 183.52, tags: "民谣, 温暖", prompt: "[Verse]\n雨后的城，灯光慢慢亮" },
   },
   {
     id: "track-2",
@@ -141,12 +146,14 @@ describe("Suno 音乐端到端", () => {
       task = (await request(app).get(`/api/generations/${taskId}`).expect(200)).body.data;
     }
 
-    expect(task.status).toBe("succeeded");
+    expect(task.status, task.errorMessage ?? undefined).toBe("succeeded");
     expect(task.assets).toHaveLength(2);
     expect(task.assets.map((asset) => asset.title)).toEqual(["雨后的城", "晚风"]);
     expect(task.assets.map((asset) => asset.duration)).toEqual([183.52, 149.6]);
     expect(task.assets.every((asset) => asset.mimeType === "audio/x-m4a")).toBe(true);
     expect(task.assets.every((asset) => Boolean(asset.thumbUrl))).toBe(true);
+    expect(task.assets[0]!.timedLyrics).toMatchObject({ source: "generated", lines: [{ text: "雨后的城", startS: 4, endS: 6 }] });
+    expect(task.assets[1]!.timedLyrics).toBeNull();
     expect(task.assets[0]!.lyrics).toContain("雨后的城");
     expect(task.assets.map((asset) => asset.remoteClipId)).toEqual(["track-1", "track-2"]);
     expect(task.assets[0]!.tags).toContain("民谣");
@@ -212,7 +219,7 @@ describe("Suno 音乐端到端", () => {
       channelId: channel.body.data.id, model: "suno_damobi_music", prompt: "", musicMode, ...input,
     }).expect(202);
     const task = await context.runner.waitFor(created.body.data.id, { timeoutMs: 3000 });
-    expect(task.status).toBe("succeeded");
+    expect(task.status, task.errorMessage ?? undefined).toBe("succeeded");
     expect(mock.submitted()).toMatchObject(body);
     expect(task.remoteMeta?.suno?.tracks).toHaveLength(2);
     expect(task.remoteMeta?.suno?.tracks?.[0]).toMatchObject(track);
@@ -246,4 +253,38 @@ describe("Suno 音乐端到端", () => {
     }
     expect(mock.submissions()).toBe(1);
   });
+});
+
+
+it("只使用真实时间戳，跳过标记、失败片段和非法时间", () => {
+  expect(lyricsAlignSpec("suno-music")).toBeNull();
+  expect(buildTimedLyrics([{ word: "纯文本" }, { word: "失败", success: false, startS: 0, endS: 1 },
+    { word: "倒置", startS: 2, endS: 1 }], "generated")).toBeNull();
+  const timed = buildTimedLyrics([
+    { word: "[Verse]\n", startS: 0, endS: 1 },
+    { word: "晚", start_s: 2, end_s: 3 }, { word: "风\n", startS: 3, endS: 4 },
+    { text: "灯光", startS: 8, endS: 9 },
+  ], "generated")!;
+  expect(timed.lines).toMatchObject([{ text: "晚风", startS: 2, endS: 4 }, { text: "灯光", startS: 8, endS: 9 }]);
+  expect([1, 2, 3, 8].map(time => activeLineIndex(timed.lines, time))).toEqual([-1, 0, 0, 1]);
+});
+
+it("旧素材库重复迁移后保留静态歌词，损坏的时间轴不影响加载", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    initializeSchema(db, "assets");
+    db.exec(`ALTER TABLE assets DROP COLUMN timed_lyrics;
+      INSERT INTO assets(id,task_id,file_name,mime_type,byte_size,relative_path,sha256,lyrics,created_at)
+      VALUES('old','task','old.mp3','audio/mpeg',1,'old.mp3','hash','旧歌词','2026-01-01')`);
+    initializeSchema(db, "assets");
+    initializeSchema(db, "assets");
+    expect(db.prepare("SELECT timed_lyrics FROM assets").get()?.timed_lyrics).toBeNull();
+    const repo = new AssetRepository(db, "assets", "thumbs");
+    for (const value of ["broken", '{"source":"generated","lines":[{}]}']) {
+      db.prepare("UPDATE assets SET timed_lyrics = ?").run(value);
+      expect(repo.assetView(repo.getAsset("old")!)).toMatchObject({ lyrics: "旧歌词", timedLyrics: null });
+    }
+  } finally {
+    db.close();
+  }
 });
