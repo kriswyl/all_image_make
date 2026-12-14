@@ -1,6 +1,7 @@
+import { SelectField } from "../ui/SelectMenu";
 import { useState } from "react";
 import { ImageIcon, Layers3, Maximize2, Plus, Sparkles, Trash2, X } from "lucide-react";
-import { api } from "../api";
+import { ChatThumbnail } from "./ChatThumbnail";
 import { statusLabels, terminalStatuses } from "../task-ui";
 import { LoadingIndicator } from "../ui/LoadingIndicator";
 import type { StoryboardProjectData } from "../../shared/storyboard-project";
@@ -18,12 +19,7 @@ type Setting = StoryboardProjectData[ReferenceKind][number];
 type ReferenceImageTarget = ReferenceTarget & { variantId?: string };
 
 function ReferenceImage({ id, alt = "" }: { id: string | null; alt?: string }) {
-  return id ? <img key={id} src={api.assetUrl(`/api/assets/${id}/thumb`)} alt={alt} loading="lazy"
-    onError={(event) => {
-      const fallback = api.assetUrl(`/api/assets/${id}/file`);
-      if (event.currentTarget.getAttribute("src") !== fallback) event.currentTarget.src = fallback;
-      else event.currentTarget.hidden = true;
-    }} /> : <ImageIcon size={23} aria-hidden="true" />;
+  return id ? <ChatThumbnail asset={{ id }} alt={alt} /> : <ImageIcon size={23} aria-hidden="true" />;
 }
 
 export function StoryboardShotInspector({ shot, data, expanded, onClose, onPatch, onField }: {
@@ -64,10 +60,10 @@ export function StoryboardShotInspector({ shot, data, expanded, onClose, onPatch
             return <div className="storydesk-bound-ref" key={item.name}>
               <span><ReferenceImage id={imageId} /></span>
               <div><strong title={item.name}>{item.name}</strong>
-                {item.variants.length ? <select aria-label={`${item.name}的版本`} value={variant?.id || ""} onChange={(event) => {
-                  const value = event.target.value;
+                {item.variants.length ? <SelectField ariaLabel={`${item.name}的版本`} value={variant?.id || ""} onChange={selected => {
+                  const value = selected;
                   onPatch(versions ? { [versions]: { ...shot[versions], [item.name]: value } } : { sceneVersionId: value });
-                }}><option value="">默认设定</option>{item.variants.map((entry) => <option value={entry.id} key={entry.id}>{entry.name}</option>)}</select>
+                }}><option value="">默认设定</option>{item.variants.map((entry) => <option value={entry.id} key={entry.id}>{entry.name}</option>)}</SelectField>
                   : <small>{imageId ? "默认设定" : "待关联参考图"}</small>}
               </div>
             </div>;

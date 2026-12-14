@@ -1,8 +1,10 @@
+import { SelectField } from "../ui/SelectMenu";
 import { LoadingIndicator } from "../ui/LoadingIndicator";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Clapperboard, Download, Film, Pause, Play, SkipBack, SkipForward, X } from "lucide-react";
 import { api, isTauriRuntime } from "../api";
+import type { Asset } from "../../shared/types";
 import type { StoryboardPreviewBoard, StoryboardProjectData } from "../../shared/storyboard-project";
 import { shotDuration, shotNumber } from "./StoryboardShotWorkspace";
 
@@ -24,6 +26,13 @@ export function storyboardCsv(data: StoryboardProjectData, board?: StoryboardPre
     rows.push([index + 1, scene, namedVersions(shot.character, data.characters, shot.characterVersions), namedVersions(shot.props, data.props, shot.propVersions), shot.shotSize, shot.cameraMove, shot.duration, shot.sourceText, shot.prompt, shot.videoPrompt, shot.dialogue, shot.speaker, shot.soundEffect, media?.image?.fileName, media?.video?.fileName, media?.audio?.fileName]);
   });
   return "\uFEFF" + rows.map((row) => row.map(csvCell).join(",")).join("\r\n");
+}
+
+function ShotImage({ asset, index }: { asset: Asset; index: number }) {
+  const [original, setOriginal] = useState(false);
+  const src = original ? api.assetUrl(asset.url) : api.assetThumbnail(asset);
+  return src ? <img src={src} alt={`第 ${index + 1} 镜`} title="双击查看原图" onDoubleClick={() => setOriginal(true)} />
+    : <button type="button" className="storydesk-button" onClick={() => setOriginal(true)}>查看原图</button>;
 }
 
 export function StoryboardPreview({ id, data, startIndex = 0, initialBoardId, onClose }: {
@@ -122,13 +131,13 @@ export function StoryboardPreview({ id, data, startIndex = 0, initialBoardId, on
       <header><div><h2>粗剪预览</h2><p>{data.name} · 按预估时长播放</p></div>
         <button type="button" className="storydesk-icon" aria-label="关闭粗剪" onClick={onClose}><X size={18} /></button></header>
       {loading ? <p role="status"><LoadingIndicator variant="dots" size={24} />正在读取画布…</p> : <label className="storydesk-board-select"><span>素材来源</span>
-        <select value={boardId} onChange={(event) => { setPlaying(false); setBoardId(event.target.value); }}>
+        <SelectField ariaLabel="素材来源" value={boardId} onChange={selected => { setPlaying(false); setBoardId(selected); }}>
           <option value="">仅预览分镜文字</option>{boards.map((item) => <option value={item.id} key={item.id}>{item.title}</option>)}
-        </select>
+        </SelectField>
       </label>}
       <div className="storydesk-preview-stage" key={`${boardId}-${shot?.id}`}>
         {media?.video ? <video ref={mediaRef} src={api.assetUrl(media.video.url)} controls muted={Boolean(media.audio)} playsInline />
-          : media?.image ? <img src={api.assetUrl(media.image.url)} alt={`第 ${index + 1} 镜`} />
+          : media?.image ? <ShotImage key={media.image.id} asset={media.image} index={index} />
           : <div><Clapperboard size={26} /><strong>第 {index + 1} 镜暂无画面</strong><p>{shot?.prompt}</p></div>}
         {playing && media?.audio ? <audio src={api.assetUrl(media.audio.url)} autoPlay /> : null}
       </div>
@@ -152,8 +161,9 @@ export function StoryboardPreview({ id, data, startIndex = 0, initialBoardId, on
       {showStrip || playing ? <div className="storydesk-preview-strip" aria-label="镜头条">
         {data.shots.map((item, position) => {
           const frame = board?.shots.find((entry) => entry.shotId === item.id);
+          const thumbnail = frame?.image && api.assetThumbnail(frame.image);
           return <button type="button" key={item.id} aria-current={position === index ? "true" : undefined} onClick={() => goTo(position)}>
-            <span>{frame?.image ? <img src={api.assetUrl(frame.image.url)} alt="" loading="lazy" /> : <Clapperboard size={15} />}</span>
+            <span>{thumbnail ? <img src={thumbnail} alt="" loading="lazy" /> : <Clapperboard size={15} />}</span>
             <small>{shotNumber(position)} · {shotDuration(item.duration)}</small>
           </button>;
         })}

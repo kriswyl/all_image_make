@@ -1,3 +1,4 @@
+import { videoUsesGenericImages } from "../shared/video-modes.js";
 import { resolveBoardMentions } from "../shared/board-mentions.js";
 import crypto from "node:crypto";
 import type { AppDatabase, BoardRecord } from "./db.js";
@@ -111,7 +112,7 @@ export async function generateBoardVideo(input: {
       prepared.push(encoded);
     }
 
-    if (channel.adapterType === "grok-video") {
+    if (videoUsesGenericImages(channel.adapterType)) {
       // Grok 只吃 reference_images，没有首帧 / 尾帧字段
       for (const item of prepared) uploads.push(item);
     } else {

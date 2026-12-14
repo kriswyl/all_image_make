@@ -46,6 +46,9 @@ export interface BoardGenerateOverrides {
   size?: string;
   imageSize?: string;
   quality?: string;
+  complexity?: GenerationInput["complexity"];
+  bananaOptions?: GenerationInput["bananaOptions"];
+  seedreamOptions?: GenerationInput["seedreamOptions"];
   negativePrompt?: string;
   aspectRatio?: string;
   seed?: number;

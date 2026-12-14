@@ -57,6 +57,11 @@ it("keeps following a reference task after closing and only links a result when 
     expect(document.querySelector(".storydesk-reference-status")?.textContent).toBe("结果可查看");
     await click(".storydesk-reference-inspector .storydesk-actions button:nth-child(2)");
     expect(generate).toHaveBeenCalledTimes(1);
+    const thumb = document.querySelector<HTMLImageElement>(".story-generator-thumb img")!;
+    expect(thumb.getAttribute("src")).toBe(image.thumbUrl);
+    act(() => { thumb.dispatchEvent(new Event("error")); });
+    expect(thumb.src).toMatch(/^data:image\//);
+    expect(document.querySelector('img[src="/original/watch.png"]')).toBeNull();
     await click(".story-generator-thumb");
     expect(document.querySelector(".story-image-stage img")?.getAttribute("src")).toBe("/original/watch.png");
     expect(document.querySelector('[aria-label="放大当前参考图"]')).toBeNull();

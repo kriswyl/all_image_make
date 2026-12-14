@@ -1,3 +1,4 @@
+import { SelectField } from "../ui/SelectMenu";
 import { LoadingIndicator } from "../ui/LoadingIndicator";
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
@@ -5,6 +6,13 @@ import { X } from "lucide-react";
 import { api } from "../api";
 import { formatTime } from "../task-ui";
 import type { Asset, Task } from "../../shared/types";
+
+function VersionImage({ asset }: { asset: Asset }) {
+  const [original, setOriginal] = useState(false);
+  const src = original ? api.assetUrl(asset.url) : api.assetThumbnail(asset);
+  return src ? <img src={src} alt="版本预览" title="双击查看原图" onDoubleClick={() => setOriginal(true)} />
+    : <button type="button" className="secondary-button compact" onClick={() => setOriginal(true)}>查看原图</button>;
+}
 
 export function BoardNodeVersions({ boardId, nodeId, onClose, onApply }: { boardId: string; nodeId: string; onClose: () => void; onApply: (task: Task, asset: Asset) => Promise<void> }) {
   const [tasks, setTasks] = useState<Task[]>([]);
@@ -21,8 +29,8 @@ export function BoardNodeVersions({ boardId, nodeId, onClose, onApply }: { board
   }
   function pane(index: number, setIndex: (index: number) => void) {
     const task = tasks[index]; const asset = task?.assets[0];
-    return <div className="board-version-pane"><select value={index} onChange={(e) => setIndex(Number(e.target.value))} aria-label="选择生成版本">{tasks.map((item, i) => <option key={item.id} value={i}>{formatTime(item.finishedAt || item.createdAt)} · {item.model}</option>)}</select>
-      {asset ? <div className="board-version-media">{asset.mimeType.startsWith("video/") ? <video src={api.assetUrl(asset.url)} controls preload="metadata" /> : asset.mimeType.startsWith("audio/") ? <audio src={api.assetUrl(asset.url)} controls preload="metadata" /> : <img src={api.assetUrl(asset.url)} alt="版本预览" />}</div> : null}
+    return <div className="board-version-pane"><SelectField value={index} onChange={selected => setIndex(Number(selected))} ariaLabel="选择生成版本">{tasks.map((item, i) => <option key={item.id} value={i}>{formatTime(item.finishedAt || item.createdAt)} · {item.model}</option>)}</SelectField>
+      {asset ? <div className="board-version-media">{asset.mimeType.startsWith("video/") ? <video src={api.assetUrl(asset.url)} controls preload="metadata" /> : asset.mimeType.startsWith("audio/") ? <audio src={api.assetUrl(asset.url)} controls preload="metadata" /> : <VersionImage key={asset.id} asset={asset} />}</div> : null}
       {task ? <><p title={task.prompt}>{task.prompt}</p><button type="button" className="secondary-button compact" disabled={busy} onClick={() => void apply(task)}>使用此版本</button>
         <button type="button" className="secondary-button compact" disabled={busy} onClick={() => {
           void navigator.clipboard.writeText(JSON.stringify({ model: task.model, prompt: task.prompt, parameters: task.inputParameters ?? task.effectiveParameters }, null, 2))

@@ -105,7 +105,7 @@ export function assertDocAssets(db: AppDatabase, boardId: string, doc: BoardDoc,
  * 没有对话渠道时也允许建板：画布本身不依赖大脑，只有浮动 Agent 会提示先配模型。
  * 这样用户可以在还没配置对话模型时先用画布。
  */
-export function createBoard(db: AppDatabase, input: { title?: string } = {}): BoardView {
+export function createBoard(db: AppDatabase, input: { title?: string; projectId?: string } = {}): BoardView {
   const defaults = readAgentDefaults(db);
   let brain = { channelId: "", model: "" };
   try {
@@ -124,6 +124,7 @@ export function createBoard(db: AppDatabase, input: { title?: string } = {}): Bo
     verbatimPrompt: false,
     kind: "board",
     boardId: id,
+    projectId: input.projectId,
   });
   const board = db.createBoardRecord({
     id,

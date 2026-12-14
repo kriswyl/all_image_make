@@ -1,5 +1,5 @@
-import { useEffect, useId, useRef, useState, type Dispatch, type KeyboardEvent, type SetStateAction } from "react";
-import { AudioLines, Check, CircleCheck, CloudUpload, CornerDownLeft, Eye, Globe2, Grid2X2, ImageIcon, Layers3, List, Play, Search, Trash2, Video, X } from "lucide-react";
+import { useCallback, useEffect, useId, useRef, useState, type Dispatch, type KeyboardEvent, type SetStateAction } from "react";
+import { AudioLines, Check, CircleCheck, CloudUpload, CornerDownLeft, Eye, FolderOpen, Globe2, Grid2X2, ImageIcon, Layers3, List, Play, Search, Trash2, Video, X } from "lucide-react";
 import { api } from "../api";
 import { formatDuration } from "../task-ui";
 import { LoadingIndicator } from "../ui/LoadingIndicator";
@@ -30,20 +30,17 @@ function MaterialCard({ asset, selected, disabled, onSelect, onPreview }: {
   const video = matchesType(asset, "video");
   const audio = matchesType(asset, "audio");
   const duration = asset.duration && asset.duration > 0 ? formatDuration(asset.duration) : null;
-  const originalUrl = api.assetUrl(asset.url);
+  const thumbnail = api.assetThumbnail(asset);
   return (
     <article className={`board-material-card${selected ? " is-selected" : ""}`}>
       <button type="button" className={`board-material-tile${audio ? " is-audio" : ""}`}
         aria-pressed={selected} aria-label={name} title={name} disabled={disabled}
         onClick={onSelect} onDoubleClick={onPreview}>
         <span className="board-material-cover" aria-hidden="true">
-          {video ? <video src={`${originalUrl}#t=0.1`} muted playsInline preload="metadata" />
-            : audio && !asset.thumbUrl ? <AudioLines size={38} strokeWidth={1.4} />
-            : <img src={api.assetUrl(asset.thumbUrl ?? asset.url)} alt="" loading="lazy" onError={(event) => {
-              const image = event.currentTarget;
-              if (!audio && image.getAttribute("src") !== originalUrl) image.src = originalUrl;
-              else image.style.visibility = "hidden";
-            }} />}
+          {video ? <video src={`${api.assetUrl(asset.url)}#t=0.1`} muted playsInline preload="metadata" />
+            : thumbnail ? <img key={thumbnail} src={thumbnail} alt="" loading="lazy" decoding="async"
+                onError={({ currentTarget }) => { currentTarget.style.visibility = "hidden"; }} />
+            : audio ? <AudioLines size={38} strokeWidth={1.4} /> : <ImageIcon size={38} strokeWidth={1.4} />}
           {duration ? <span className="board-material-duration">{duration}</span> : null}
         </span>
         <span className="board-material-details">
@@ -79,11 +76,12 @@ export function BoardMaterialDialog({ board, currentId, isCurrentBoard, boardAss
   const [source, setSource] = useState<MaterialSource>("board");
   const [layout, setLayout] = useState<"grid" | "list">("grid");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [sharedAssets, setSharedAssets] = useState<Asset[]>([]);
-  const [sharedOffset, setSharedOffset] = useState(0);
-  const [sharedMore, setSharedMore] = useState(false);
-  const [sharedLoading, setSharedLoading] = useState(false);
-  const sharedRequestRef = useRef(0);
+  const [pagedAssets, setPagedAssets] = useState<Asset[]>([]);
+  const [offset, setOffset] = useState(0);
+  const [hasMore, setHasMore] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState("");
+  const pageRequest = useRef(0);
   const uploadRef = useRef<HTMLInputElement>(null);
   const dialogRef = useRef<HTMLElement>(null);
   const resultsRef = useRef<HTMLDivElement>(null);
@@ -93,11 +91,16 @@ export function BoardMaterialDialog({ board, currentId, isCurrentBoard, boardAss
   const single = Boolean(targetNodeId || onUseReferenceImage);
   const title = onUseReferenceImage ? "添加引用图片" : targetNodeId ? "选择素材填入节点" : "选择素材";
   const actionLabel = onUseReferenceImage ? "添加引用" : targetNodeId ? "使用素材" : "插入画布";
+  const projectId = board.view?.id === currentId ? board.view.projectId : undefined;
+  const projectSource = source === "board" && Boolean(projectId);
+  const remoteSource = projectSource || source === "shared";
+  const scopeLabel = projectId ? "项目素材" : "画布素材";
   const query = assetSearch.trim().toLowerCase();
   const matchingBoardAssets = boardAssets.filter((asset) =>
     `${asset.title ?? ""} ${asset.fileName} ${asset.tags ?? ""}`.toLowerCase().includes(query));
   const boardAssetIds = new Set(boardAssets.map((asset) => asset.id));
-  const visibleAssets = (source === "board" ? matchingBoardAssets : sharedAssets.filter((asset) => !boardAssetIds.has(asset.id)))
+  const visibleAssets = (source === "shared" ? pagedAssets.filter(asset => !boardAssetIds.has(asset.id))
+    : projectSource ? pagedAssets : matchingBoardAssets)
     .filter((asset) => matchesType(asset, assetType));
   const visibleById = new Map(visibleAssets.map((asset) => [asset.id, asset]));
   const selectedAssets = selectedIds.flatMap((id) => {
@@ -150,7 +153,7 @@ export function BoardMaterialDialog({ board, currentId, isCurrentBoard, boardAss
   async function useAsset(asset: Asset) {
     if (!currentId || !isCurrentBoard(currentId)) return;
     if (onUseReferenceImage) {
-      if (await onUseReferenceImage(asset)) onClose();
+      if (await onUseReferenceImage(asset) && isCurrentBoard(currentId)) onClose();
       return;
     }
     if (!targetNodeId) return;
@@ -159,6 +162,7 @@ export function BoardMaterialDialog({ board, currentId, isCurrentBoard, boardAss
     if (!asset.mimeType.startsWith(`${node.type}/`)) { onToast("error", "素材类型与节点不匹配"); return; }
     try {
       if (!await board.ensureSaved()) { onToast("error", "画布尚未保存，请等待恢复后再选择素材"); return; }
+      if (!isCurrentBoard(currentId)) return;
       await api.linkBoardAsset(currentId, asset.id);
       if (!isCurrentBoard(currentId)) return;
       setAssets((items) => new Map(items).set(asset.id, asset));
@@ -169,7 +173,7 @@ export function BoardMaterialDialog({ board, currentId, isCurrentBoard, boardAss
   }
 
   async function confirmSelection() {
-    if (!currentId || busy || !selectedAssets.length) return;
+    if (!currentId || !isCurrentBoard(currentId) || busy || !selectedAssets.length) return;
     setBusy(true);
     let inserted = 0;
     try {
@@ -177,7 +181,7 @@ export function BoardMaterialDialog({ board, currentId, isCurrentBoard, boardAss
         await useAsset(selectedAssets[0]!);
         return;
       }
-      if (source === "board") {
+      if (!remoteSource) {
         const wanted = new Set(selectedAssets.map((asset) => asset.id));
         const nodes = (board.view?.doc.nodes ?? []).flatMap((node) => {
           if ((node.type === "image" || node.type === "video" || node.type === "audio") && node.assetId && wanted.delete(node.assetId)) return [node.id];
@@ -190,8 +194,12 @@ export function BoardMaterialDialog({ board, currentId, isCurrentBoard, boardAss
       } else {
         if (!await board.ensureSaved()) throw new Error("画布尚未保存，请稍后再插入素材");
         for (let start = 0; start < selectedAssets.length; start += 50) {
+          if (!isCurrentBoard(currentId)) return;
           const batch = selectedAssets.slice(start, start + 50);
-          const result = await api.addAssetsToBoard(currentId, batch.map((asset) => ({ assetId: asset.id })));
+          const items = batch.map(asset => ({ assetId: asset.id }));
+          const result = projectSource ? await api.addAssetsToBoard(currentId, items, "project")
+            : await api.addAssetsToBoard(currentId, items);
+          if (!isCurrentBoard(currentId)) return;
           const added = new Set(result.added.map((item) => item.assetId));
           inserted += added.size;
           setAssets((items) => {
@@ -201,13 +209,16 @@ export function BoardMaterialDialog({ board, currentId, isCurrentBoard, boardAss
           });
         }
         if (inserted) await board.reload();
+        if (!isCurrentBoard(currentId)) return;
       }
       if (!inserted) throw new Error("素材未能插入画布");
       if (inserted < selectedAssets.length) onToast("error", `已插入 ${inserted} 项，还有 ${selectedAssets.length - inserted} 项未能插入`);
       else onToast("success", `已插入 ${inserted} 项素材`);
       onClose();
     } catch (error) {
-      if (source === "shared" && inserted) await board.reload();
+      if (!isCurrentBoard(currentId)) return;
+      if (remoteSource && inserted) await board.reload();
+      if (!isCurrentBoard(currentId)) return;
       const fallback = onUseReferenceImage ? "添加引用失败" : "插入素材失败";
       onToast("error", `${inserted ? `已插入 ${inserted} 项，` : ""}${error instanceof Error ? error.message : fallback}`);
     } finally {
@@ -216,12 +227,15 @@ export function BoardMaterialDialog({ board, currentId, isCurrentBoard, boardAss
   }
 
   async function removeSelection() {
-    if (busy || source !== "board" || !selectedAssets.length) return;
+    if (!currentId || !isCurrentBoard(currentId) || busy || remoteSource || !selectedAssets.length) return;
     if (!window.confirm(`从当前画布移除 ${selectedAssets.length} 项素材？引用它们的节点会被清空，素材文件会保留。`)) return;
     setBusy(true);
     try {
       if (!await board.ensureSaved()) throw new Error("画布尚未保存，请稍后再移除素材");
-      for (const asset of selectedAssets) await board.removeAsset(asset.id);
+      for (const asset of selectedAssets) {
+        if (!isCurrentBoard(currentId)) return;
+        await board.removeAsset(asset.id);
+      }
     } catch (error) {
       onToast("error", error instanceof Error ? error.message : "移除素材失败");
     } finally {
@@ -230,23 +244,27 @@ export function BoardMaterialDialog({ board, currentId, isCurrentBoard, boardAss
   }
 
   async function uploadFiles(files: File[]) {
-    if (!currentId || busy) return;
+    if (!currentId || !isCurrentBoard(currentId) || busy) return;
     setBusy(true);
     const uploaded: Asset[] = [];
     try {
       for (const file of files) uploaded.push(await api.uploadBoardAsset(currentId, file));
+      if (!isCurrentBoard(currentId)) {
+        onToast("success", "已切换画布，文件已上传到原画布素材库");
+        return;
+      }
       if (onUseReferenceImage && uploaded[0]) {
-        if (await onUseReferenceImage(uploaded[0])) onClose();
-      } else onToast("success", `已上传 ${uploaded.length} 个文件到素材库`);
+        if (await onUseReferenceImage(uploaded[0]) && isCurrentBoard(currentId)) onClose();
+      } else onToast("success", `已上传 ${uploaded.length} 个文件到${projectId ? "项目素材" : "素材库"}`);
     } catch (error) { onToast("error", `${uploaded.length ? `已上传 ${uploaded.length} 个；` : ""}${error instanceof Error ? error.message : "上传失败"}`); }
     finally {
-      if (uploaded.length) {
+      if (uploaded.length && isCurrentBoard(currentId)) {
         setAssets((items) => { const next = new Map(items); for (const asset of uploaded) next.set(asset.id, asset); return next; });
         setAssetSearch("");
         if (!onUseReferenceImage) {
           if (!targetNodeId) setAssetType("all");
           resetSelection();
-          setSource("shared");
+          setSource(projectId ? "board" : "shared");
         }
         setUploadVersion((value) => value + 1);
       }
@@ -254,33 +272,51 @@ export function BoardMaterialDialog({ board, currentId, isCurrentBoard, boardAss
     }
   }
 
+  const readPage = useCallback(async (start: number) => {
+    const options = { offset: start, query: assetSearch, kind: assetType };
+    if (projectSource && currentId) {
+      const page = await api.boardProjectAssets(currentId, options);
+      return { ...page, count: page.items.length };
+    }
+    const page = await api.libraryPage({ ...options, mode: "assets" });
+    return { items: page.items.flatMap(task => task.assets), count: page.items.length, hasMore: page.hasMore };
+  }, [assetSearch, assetType, currentId, projectSource]);
+
   useEffect(() => {
-    if (source !== "shared") return;
-    const requestId = ++sharedRequestRef.current;
-    let active = true;
-    setSharedAssets([]); setSharedOffset(0); setSharedMore(false); setSharedLoading(true);
-    const timer = window.setTimeout(() => void api.libraryPage({ query: assetSearch, kind: assetType, mode: "assets" }).then((page) => {
-      if (active) { setSharedAssets(page.items.flatMap((task) => task.assets)); setSharedOffset(page.items.length); setSharedMore(page.hasMore); }
-    }).catch((error) => { if (active) onToast("error", error instanceof Error ? error.message : "读取公共素材失败"); }).finally(() => { if (active) setSharedLoading(false); }), assetSearch ? 250 : 0);
-    return () => { active = false; if (sharedRequestRef.current === requestId) sharedRequestRef.current++; window.clearTimeout(timer); };
-  }, [currentId, source, assetSearch, assetType, uploadVersion]);
+    const requestId = ++pageRequest.current;
+    setPagedAssets([]);
+    setOffset(0);
+    setHasMore(false);
+    setLoadError("");
+    setLoading(remoteSource);
+    if (!remoteSource) return;
+    const timer = window.setTimeout(() => void readPage(0).then(page => {
+      if (pageRequest.current !== requestId) return;
+      setPagedAssets(page.items);
+      setOffset(page.count);
+      setHasMore(page.hasMore);
+    }).catch(error => {
+      if (pageRequest.current === requestId) setLoadError(error instanceof Error ? error.message : "读取素材失败");
+    }).finally(() => { if (pageRequest.current === requestId) setLoading(false); }), assetSearch ? 250 : 0);
+    return () => { pageRequest.current += 1; window.clearTimeout(timer); };
+  }, [assetSearch, readPage, remoteSource, uploadVersion]);
 
-  async function loadMoreSharedAssets() {
-    if (sharedLoading || !sharedMore) return;
-    const requestId = sharedRequestRef.current;
-    setSharedLoading(true);
+  async function loadMoreAssets() {
+    if (loading || !hasMore) return;
+    const requestId = pageRequest.current;
+    setLoading(true);
     try {
-      const page = await api.libraryPage({ offset: sharedOffset, query: assetSearch, kind: assetType, mode: "assets" });
-      if (sharedRequestRef.current !== requestId) return;
-      setSharedAssets((items) => [...items, ...page.items.flatMap((task) => task.assets)]);
-      setSharedOffset((offset) => offset + page.items.length);
-      setSharedMore(page.hasMore);
-    } catch (error) { if (sharedRequestRef.current === requestId) onToast("error", error instanceof Error ? error.message : "读取公共素材失败"); }
-    finally { if (sharedRequestRef.current === requestId) setSharedLoading(false); }
+      const page = await readPage(offset);
+      if (pageRequest.current !== requestId) return;
+      setPagedAssets(items => {
+        const known = new Set(items.map(asset => asset.id));
+        return [...items, ...page.items.filter(asset => !known.has(asset.id))];
+      });
+      setOffset(offset + page.count);
+      setHasMore(page.hasMore);
+    } catch (error) { if (pageRequest.current === requestId) onToast("error", error instanceof Error ? error.message : "读取素材失败"); }
+    finally { if (pageRequest.current === requestId) setLoading(false); }
   }
-
-  const hasMore = source === "shared" && sharedMore;
-  const loading = source === "shared" && sharedLoading;
 
   return (
     <div className="board-material-overlay" inert={previewOpen}
@@ -299,7 +335,7 @@ export function BoardMaterialDialog({ board, currentId, isCurrentBoard, boardAss
         <div className="board-material-sources">
           <div className="board-material-segments" role="group" aria-label="素材来源">
             <button type="button" aria-pressed={source === "board"} disabled={busy} onClick={() => changeSource("board")}>
-              <Layers3 size={16} />画布素材
+              {projectId ? <FolderOpen size={16} /> : <Layers3 size={16} />}{scopeLabel}
             </button>
             <button type="button" aria-pressed={source === "shared"} disabled={busy} onClick={() => changeSource("shared")}>
               <Globe2 size={16} />公共素材
@@ -328,7 +364,7 @@ export function BoardMaterialDialog({ board, currentId, isCurrentBoard, boardAss
                   setAssetType(type);
                 }}>
                   {Icon ? <Icon size={15} /> : null}{label}
-                  {source === "board" ? <small>{matchingBoardAssets.filter((asset) => matchesType(asset, type)).length}</small> : null}
+                  {!remoteSource && matchingBoardAssets.length ? <small>{matchingBoardAssets.filter((asset) => matchesType(asset, type)).length}</small> : null}
                 </button>
               ))}
             </div>
@@ -336,7 +372,7 @@ export function BoardMaterialDialog({ board, currentId, isCurrentBoard, boardAss
           <div className="board-material-tools">
             <label className="board-material-search">
               <Search size={16} />
-              <input type="search" aria-label="搜索素材" placeholder={source === "board" ? "搜索名称、标签…" : "搜索素材名称…"}
+              <input type="search" aria-label="搜索素材" maxLength={160} placeholder={source === "shared" ? "搜索公共素材…" : "搜索名称、标签…"}
                 disabled={busy} value={assetSearch} onChange={(event) => { resetSelection(); setAssetSearch(event.target.value); }} />
             </label>
             <div className="board-material-segments board-material-layout" role="group" aria-label="查看方式">
@@ -358,16 +394,21 @@ export function BoardMaterialDialog({ board, currentId, isCurrentBoard, boardAss
           {loading || hasMore ? (
             <div className="board-material-more">
               {loading ? <span role="status"><LoadingIndicator variant="dots" size={30} />正在加载素材</span>
-                : <button type="button" className="secondary-button compact" disabled={busy} onClick={() => void loadMoreSharedAssets()}>加载更多</button>}
+                : <button type="button" className="secondary-button compact" disabled={busy} onClick={() => void loadMoreAssets()}>加载更多</button>}
             </div>
           ) : null}
           {!visibleAssets.length && !loading && !hasMore ? (
             <div className="board-material-empty">
-              <ImageIcon size={26} strokeWidth={1.5} />
-              <p>{query ? "没有符合条件的素材" : source === "board" ? "当前画布暂无此类素材" : "暂无公共素材"}</p>
-              {source === "board" ? (
-                <button type="button" className="secondary-button compact" disabled={busy} onClick={() => changeSource("shared")}>浏览公共素材</button>
-              ) : null}
+              <span className="board-material-empty-icon"><ImageIcon size={24} strokeWidth={1.6} /></span>
+              <p>{loadError || (query ? "没有符合条件的素材" : source === "shared" ? "暂无公共素材" : assetType !== "all" ? `暂无符合此类型的${scopeLabel}` : `暂无${scopeLabel}`)}</p>
+              {loadError ? <button type="button" className="secondary-button compact" onClick={() => setUploadVersion(value => value + 1)}>重新加载</button>
+                : query ? <button type="button" className="secondary-button compact" onClick={() => { resetSelection(); setAssetSearch(""); }}>清除搜索</button>
+                : projectSource ? <>
+                  <span>同一项目的对话和画布可以复用素材</span>
+                  <button type="button" className="secondary-button compact" disabled={busy || !currentId} onClick={() => uploadRef.current?.click()}>上传到项目</button>
+                </> : source === "board" ? (
+                  <button type="button" className="secondary-button compact" disabled={busy} onClick={() => changeSource("shared")}>浏览公共素材</button>
+                ) : null}
             </div>
           ) : null}
         </div>
@@ -377,7 +418,7 @@ export function BoardMaterialDialog({ board, currentId, isCurrentBoard, boardAss
             <CircleCheck size={18} />{selectedAssets.length ? `已选择 ${selectedAssets.length} 项` : "未选择素材"}
           </span>
           <div className="board-material-footer-actions">
-            {source === "board" ? (
+            {!remoteSource ? (
               <button type="button" className="board-material-icon board-material-remove" aria-label="从画布移除所选素材"
                 title="从画布移除" disabled={busy || !selectedAssets.length} onClick={() => void removeSelection()}><Trash2 size={17} /></button>
             ) : null}

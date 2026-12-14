@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { ApiError, api } from "../src/client/api";
 import { useBoard } from "../src/client/board/useBoard";
 import { BoardCanvas } from "../src/client/board/BoardCanvas";
+import { BoardMaterialDialog } from "../src/client/board/BoardMaterialDialog";
 import { BoardWorkspace } from "../src/client/board/BoardWorkspace";
 import { useBoardDocument } from "../src/client/board/useBoardDocument";
 import { WorkspaceSurface } from "../src/client/WorkspaceSurface";
@@ -21,7 +22,7 @@ function board(id: string, version = 1): BoardView {
   };
 }
 
-it.each(["image", "video"] as const)("画布 %s 配置节点从素材库选图后保存参考连线", async (mode) => {
+it.each([["image", false], ["video", false], ["image", true]] as const)("画布 %s 配置节点选图后保存连线（项目内 %s）", async (mode, withinProject) => {
   vi.useFakeTimers();
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
   vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(1000);
@@ -30,6 +31,7 @@ it.each(["image", "video"] as const)("画布 %s 配置节点从素材库选图�
     return this.matches(".board-canvas") ? new DOMRect(0, 0, 1000, 800) : new DOMRect(400, 400, 120, 30);
   });
   const initial = board("reference");
+  if (withinProject) initial.projectId = "project";
   const time = new Date().toISOString();
   initial.viewport = { x: 12, y: 12, scale: 1 };
   initial.selection = ["config"];
@@ -43,7 +45,8 @@ it.each(["image", "video"] as const)("画布 %s 配置节点从素材库选图�
     nodeCount: 1, edgeCount: 0, updatedAt: "" }]);
   vi.spyOn(api, "board").mockResolvedValue(initial);
   vi.spyOn(api, "boardAssets").mockResolvedValue([]);
-  vi.spyOn(api, "libraryPage").mockResolvedValue({ items: [{ assets: [asset] } as Task], hasMore: false });
+  const publicPage = vi.spyOn(api, "libraryPage").mockResolvedValue({ items: [{ assets: [asset] } as Task], hasMore: false });
+  const projectPage = vi.spyOn(api, "boardProjectAssets").mockResolvedValue({ items: [asset], hasMore: false });
   vi.spyOn(api, "capabilities").mockResolvedValue({ manifest: "", aliases: [] });
   vi.spyOn(api, "settings").mockResolvedValue({
     assetsDir: "", defaultAssetsDir: "", documentsDir: "", defaultDocumentsDir: "",
@@ -64,6 +67,7 @@ it.each(["image", "video"] as const)("画布 %s 配置节点从素材库选图�
   const saveBoard = vi.spyOn(api, "saveBoard").mockImplementation(async (_id, input) => ({ ...initial, version: 2, doc: input.doc }));
   const network = vi.fn().mockRejectedValue(new Error("测试未配置的网络请求"));
   vi.stubGlobal("fetch", network);
+  const dimensions = vi.spyOn(api, "assetDimensions").mockResolvedValue({ width: 7680, height: 4320 });
   const host = document.createElement("div");
   const root = createRoot(host);
   document.body.append(host);
@@ -79,10 +83,22 @@ it.each(["image", "video"] as const)("画布 %s 配置节点从素材库选图�
     await act(async () => {
       root.render(<BoardWorkspace sidebarHost={null} sidebarOpen={false} onOpenMenu={noop} onBoardSelected={noop} onToast={onToast} />);
     });
+    const previousCalls = vi.mocked(api.capabilities).mock.calls.length;
+    await act(async () => {
+      root.render(<BoardWorkspace channels={[]} sidebarHost={null} sidebarOpen={false} onOpenMenu={noop} onBoardSelected={noop} onToast={onToast} />);
+    });
+    expect(api.capabilities).toHaveBeenCalledTimes(previousCalls + 1);
     await clickButton(mode === "image" ? "添加输入" : "参考内容");
     await clickButton("本地上传或资源库");
-    await clickButton("公共素材");
+    if (withinProject) {
+      expect(document.querySelector(".board-material-sources")?.textContent).toContain("项目素材");
+    } else await clickButton("公共素材");
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    if (withinProject) {
+      expect(projectPage).toHaveBeenCalledWith(initial.id, { offset: 0, query: "", kind: "image" });
+      expect(publicPage).not.toHaveBeenCalled();
+      expect(document.querySelector('[aria-label="从画布移除所选素材"]')).toBeNull();
+    }
     await clickButton("测试参考图");
     await clickButton("添加引用");
     await act(async () => { await vi.advanceTimersByTimeAsync(450); });
@@ -92,12 +108,48 @@ it.each(["image", "video"] as const)("画布 %s 配置节点从素材库选图�
     const savedDoc = saveBoard.mock.calls.at(-1)?.[1].doc;
     expect(savedDoc?.nodes).toHaveLength(2);
     expect(directUpstreamImages(savedDoc!, "config")).toMatchObject([{ type: "image", assetId: asset.id }]);
+    expect(dimensions).toHaveBeenCalledWith(asset.id, expect.any(AbortSignal));
     expect(network).not.toHaveBeenCalled();
   } finally {
     act(() => root.unmount());
     host.remove();
     vi.unstubAllGlobals();
   }
+});
+
+it.each(["保存", "插入"])("项目素材%s期间切板不刷新或写入新画布", async step => {
+  vi.useFakeTimers();
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const view = { ...board("a"), projectId: "project" };
+  const asset: Asset = { id: "asset", taskId: "task", fileName: "shot.png", mimeType: "image/png",
+    url: "/shot.png", byteSize: 100, createdAt: new Date().toISOString() };
+  vi.spyOn(api, "boardProjectAssets").mockResolvedValue({ items: [asset], hasMore: false });
+  let current = "a";
+  let release!: () => void;
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  const insert = vi.spyOn(api, "addAssetsToBoard").mockImplementation(async () => {
+    await wait;
+    return { board: view, added: [{ assetId: asset.id, nodeRef: "n1" }], skipped: 0 };
+  });
+  const reload = vi.fn(), setAssets = vi.fn(), close = vi.fn();
+  const controller = { view, reload, ensureSaved: async () => { if (step === "保存") await wait; return true; } } as unknown as ReturnType<typeof useBoard>;
+  try {
+    await act(async () => root.render(<BoardMaterialDialog board={controller} currentId="a" isCurrentBoard={id => current === id}
+      boardAssets={[]} assetSearch="" setAssetSearch={vi.fn()} assetType="all" setAssetType={vi.fn()} setAssets={setAssets}
+      targetNodeId={null} onPreview={vi.fn()} previewOpen={false} onClose={close} onToast={vi.fn()} />));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(container.querySelector(".board-material-cover img")).toBeNull();
+    await act(async () => container.querySelector<HTMLButtonElement>(".board-material-tile")!.click());
+    await act(async () => container.querySelector<HTMLButtonElement>(".board-material-footer .board-material-primary")!.click());
+    current = "b";
+    await act(async () => release());
+    if (step === "保存") expect(insert).not.toHaveBeenCalled();
+    else expect(insert).toHaveBeenCalledWith("a", [{ assetId: asset.id }], "project");
+    expect(reload).not.toHaveBeenCalled();
+    expect(setAssets).not.toHaveBeenCalled();
+    expect(close).not.toHaveBeenCalled();
+  } finally { act(() => root.unmount()); }
 });
 
 async function mountBoard(initialId: string) {
@@ -424,20 +476,80 @@ it("生图配置节点汇总不同请求的结果，不会用单张失败覆盖�
   } finally { act(() => root.unmount()); }
 });
 
-it("图组可展开并切换主图，收起后沿用原节点的下游连线", async () => {
+it.each(["transitionend", "transitioncancel"])("侧栏滑动预留右侧节点，%s 后更新小地图", async (eventName) => {
+  let resize!: () => void;
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(callback: () => void) { resize = callback; }
+    observe() {} disconnect() {}
+  });
+  let width = 600;
+  vi.spyOn(Element.prototype, "clientWidth", "get").mockImplementation(() => width);
+  vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(600);
+  const initial = board("a");
+  initial.doc.nodes = [880, 1140].map((x, i) => ({
+    id: `node${i}`, ref: `n${i + 1}`, x, y: 100, width: 200, height: 200, title: "图片",
+    type: "image" as const, source: "upload" as const, status: "empty" as const, assetId: null, createdAt: "", updatedAt: "",
+  }));
+  vi.spyOn(api, "board").mockResolvedValue(initial);
+  const host = document.createElement("div");
+  host.className = "workspace";
+  let sliding = false;
+  Object.defineProperty(host, "getAnimations", { value: () => sliding ? [{ transitionProperty: "margin-left", playState: "running" }] : [] });
+  document.body.append(host);
+  const root = createRoot(host);
+  const noop = () => {};
+  function Harness() {
+    const state = useBoard("a", noop);
+    return <BoardCanvas board={state} assets={new Map()} onPickImage={noop} onUploadMediaIntoNode={noop}
+      onUploadFiles={noop} onPreviewAsset={noop} onDeleteNode={noop} onCompareVersions={noop}
+      onExtractFrame={noop} renderNodeSettings={() => null} />;
+  }
+  try {
+    await act(async () => { root.render(<Harness />); });
+    const reserved = () => host.querySelector('[data-board-node-id="node0"]');
+    const far = () => host.querySelector('[data-board-node-id="node1"]');
+    const mapWidth = () => Number(host.querySelector(".board-minimap-view")?.getAttribute("width"));
+    const card = reserved();
+    const before = mapWidth();
+    expect(card).toBeTruthy();
+    expect(far()).toBeNull();
+    sliding = true;
+    width = 880;
+    act(resize);
+    expect(mapWidth()).toBe(before);
+    expect(far()).toBeNull();
+    sliding = false;
+    act(() => { host.dispatchEvent(Object.assign(new Event(eventName), { propertyName: "margin-left" })); });
+    expect(mapWidth()).toBeGreaterThan(before);
+    expect(reserved()).toBe(card);
+    expect(far()).toBeTruthy();
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("图组双击展开、可改变排列及主图，并保持每张图片各自的连线", async () => {
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    return this.matches(".board-canvas") ? new DOMRect(0, 0, 1000, 800) : new DOMRect(400, 340, 48, 23);
+  });
   const initial = board("a");
   const base = { y: 80, width: 240, height: 240, createdAt: "", updatedAt: "" };
   initial.doc.nodes = [
     { ...base, x: 0, id: "primary", ref: "n1", title: "主卡", type: "image", source: "generated",
-      status: "succeeded", assetId: "first", taskId: "task-first",
+      status: "succeeded", assetId: "first", taskId: "task-first", naturalWidth: 1024, naturalHeight: 1024,
       imageResultGroup: { memberIds: ["alternate"], expanded: false } },
     { ...base, x: 280, id: "alternate", ref: "n2", title: "结果 2", type: "image", source: "generated",
-      status: "succeeded", assetId: "second", taskId: "task-second" },
+      status: "succeeded", assetId: "second", taskId: "task-second", naturalWidth: 1920, naturalHeight: 1080 },
     { ...base, x: 310, id: "target", ref: "n3", title: "已有卡", type: "image",
       source: "upload", status: "empty", assetId: null },
   ];
-  initial.doc.edges = [{ id: "edge", source: "primary", target: "target", kind: "input", role: "reference" }];
+  initial.doc.edges = [
+    { id: "edge", source: "primary", target: "target", kind: "input", role: "reference" },
+    { id: "alternate-link", source: "alternate", target: "target", kind: "input", role: "reference" },
+  ];
   vi.spyOn(api, "board").mockResolvedValue(initial);
   vi.spyOn(api, "saveBoard").mockImplementation(async (_id, input) => ({ ...initial, version: 2, doc: input.doc }));
   const host = document.createElement("div");
@@ -445,27 +557,112 @@ it("图组可展开并切换主图，收起后沿用原节点的下游连线", a
   const root = createRoot(host);
   const toast = vi.fn();
   const noop = () => {};
-  const assets = new Map(["first", "second"].map((id) => [id, { id, url: `/${id}.png`, fileName: `${id}.png`, mimeType: "image/png" } as Asset]));
+  const preview = vi.fn();
+  const assets = new Map(["first", "second"].map((id) => [id, { id, url: `/${id}.png`, thumbUrl: `/thumb/${id}.webp`, fileName: `${id}.png`, mimeType: "image/png" } as Asset]));
   let state!: ReturnType<typeof useBoard>;
   function Harness() {
     state = useBoard("a", toast);
     return <BoardCanvas board={state} assets={assets} onPickImage={noop} onUploadMediaIntoNode={noop}
-      onUploadFiles={noop} onPreviewAsset={noop} onDeleteNode={noop} onCompareVersions={noop}
+      onUploadFiles={noop} onPreviewAsset={preview} onDeleteNode={noop} onCompareVersions={noop}
       onExtractFrame={noop} renderNodeSettings={() => null} />;
   }
   try {
     await act(async () => { root.render(<Harness />); });
-    expect(host.querySelector('[data-board-node-id="alternate"]')).toBeNull();
-    act(() => host.querySelector<HTMLButtonElement>('[aria-label="展开 2 张图片"]')!.click());
-    const alternate = host.querySelector<HTMLElement>('[data-board-node-id="alternate"]')!;
-    expect(parseInt(alternate.style.top)).toBeGreaterThan(320);
-    const promote = [...alternate.querySelectorAll("button")].find((button) => button.textContent === "设为主图")!;
-    act(() => promote.click());
-    expect(directUpstreamImages(state.view!.doc, "target")[0]).toMatchObject({ id: "primary", assetId: "second", taskId: "task-second" });
-    expect(state.view!.doc.nodes.find((node) => node.id === "alternate")).toMatchObject({ assetId: "first", taskId: "task-first" });
+    vi.spyOn(window, "matchMedia").mockImplementation((query) => ({ matches: query.includes("reduced-motion"),
+      addEventListener() {}, removeEventListener() {} }) as unknown as MediaQueryList);
+    const selector = (id: string) => host.querySelector<HTMLElement>(`[data-board-node-id="${id}"]`);
+    const wire = () => host.querySelector('[data-board-edge-id="alternate-link"] .board-edge-line')?.getAttribute("d");
+    const foldedWire = wire();
+    expect(foldedWire).toBeTruthy();
+    const stackPhoto = selector("alternate")!;
+    const stackedImage = stackPhoto.querySelector("img");
+    expect(stackPhoto.hasAttribute("inert")).toBe(true);
+    expect(stackPhoto.style.transform).toContain("rotate(8deg) scale(0.95)");
+    expect(stackedImage?.getAttribute("src")).toContain("/thumb/second.webp");
+    expect(selector("primary")?.querySelector("img")?.getAttribute("src")).toContain("/thumb/first.webp");
+    const expand = () => host.querySelector<HTMLButtonElement>('[aria-label^="展开 2 张图片"]')!.click();
+    const doubleClickImage = (id: string) => selector(id)?.querySelector(".board-image-body")
+      ?.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    act(() => selector("primary")?.querySelector<HTMLButtonElement>(".board-image-body")?.click());
+    expect(state.selection).toEqual(["primary"]);
+    act(() => doubleClickImage("primary"));
+    expect(state.selection).toEqual([]);
+    expect(preview).not.toHaveBeenCalled();
+    const alternate = selector("alternate")!;
+    expect(alternate.querySelector("img")).toBe(stackedImage);
+    expect(alternate.hasAttribute("inert")).toBe(false);
+    expect(alternate.style.transform).toBe("");
+    act(() => doubleClickImage("alternate"));
+    expect(preview).toHaveBeenCalledWith(assets.get("second"));
+    expect(parseFloat(alternate.style.left)).toBe(-254);
+    expect(alternate.style.top).toBe(selector("primary")!.style.top);
+    expect(wire()).not.toBe(foldedWire);
+    expect(host.querySelector(".board-image-group-boundary")).toBeNull();
+    expect(alternate.querySelector(".board-image-card-labels")?.textContent).toContain("1920 × 1080");
+    const layout = host.querySelector<HTMLButtonElement>('[aria-label="图片排列方式，当前横排"]')!;
+    const menu = () => document.querySelector<HTMLElement>('[role="region"][aria-label="图片排列方式"]');
+    act(() => layout.click());
+    expect(menu()?.querySelector('[aria-pressed="true"]')?.textContent).toBe("横排");
+    expect(menu()?.querySelectorAll("button")).toHaveLength(2);
+    act(() => menu()?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    expect(menu()).toBeNull();
+    expect(document.activeElement).toBe(layout);
+    act(() => layout.click());
+    const vertical = [...menu()!.querySelectorAll("button")].find((button) => button.textContent === "竖排")!;
+    act(() => vertical.click());
+    expect(menu()).toBeNull();
+    expect(layout.textContent).toBe("竖排");
+    expect(alternate.style.left).toBe(selector("primary")!.style.left);
+    expect(parseFloat(alternate.style.top)).toBe(334);
+    act(() => host.querySelector<HTMLButtonElement>(".board-image-group-title")!.click());
+    expect(host.querySelector(".board-image-group-boundary")).toBeTruthy();
+    act(() => alternate.querySelector<HTMLButtonElement>('[aria-label="设为主图"]')!.click());
+    expect(alternate.style.top).toBe("80px");
+    expect(wire()).toBe(foldedWire);
+    expect(directUpstreamImages(state.view!.doc, "target")).toMatchObject([
+      { id: "primary", assetId: "first", taskId: "task-first" },
+      { id: "alternate", assetId: "second", taskId: "task-second" },
+    ]);
+    expect(state.view!.doc.edges).toEqual(initial.doc.edges);
     act(() => host.querySelector<HTMLButtonElement>('[aria-label="收起图片结果"]')!.click());
-    expect(host.querySelector('[data-board-node-id="alternate"]')).toBeNull();
-    expect(host.querySelector('[data-board-node-id="primary"] img')?.getAttribute("src")).toContain("/second.png");
+    expect(selector("primary")?.hasAttribute("inert")).toBe(true);
+    expect(selector("primary")?.style.transform).toContain("rotate(8deg) scale(0.95)");
+    expect(selector("alternate")?.querySelector("img")?.getAttribute("src")).toContain("/thumb/second.webp");
+    expect(wire()).toBeTruthy();
+    act(expand);
+    expect(selector("primary")?.style.top).toBe("334px");
+    const dragTitle = host.querySelector<HTMLElement>("[data-image-group-drag]")!;
+    for (const element of [dragTitle.parentElement!, host.querySelector(".board-canvas")!]) {
+      Object.defineProperty(element, "hasPointerCapture", { value: () => false });
+    }
+    const pointer = (type: string, clientX: number, clientY: number) => {
+      const event = Object.assign(new MouseEvent(type, { bubbles: true, clientX, clientY }), { pointerId: 1 });
+      act(() => { dragTitle.dispatchEvent(event); });
+    };
+    pointer("pointerdown", 100, 100);
+    pointer("pointermove", 125, 120);
+    pointer("pointerup", 125, 120);
+    expect(state.selection).toEqual(["primary", "alternate"]);
+    expect(state.view!.doc.nodes.map(({ x, y }) => [x, y])).toEqual([[25, 100], [25, 354], [310, 80]]);
+    expect(alternate.style.top).toBe("100px");
+    act(() => alternate.querySelector<HTMLButtonElement>(".board-image-body")!.click());
+    expect(state.selection).toEqual(["alternate"]);
+    vi.spyOn(window, "matchMedia").mockReturnValue({ matches: false } as MediaQueryList);
+    let tick!: FrameRequestCallback;
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => { tick = callback; return 1; });
+    const primary = selector("primary")!;
+    const path = () => host.querySelector('[data-board-edge-id="edge"] .board-edge-line')?.getAttribute("d");
+    act(() => host.querySelector<HTMLButtonElement>('[aria-label="收起图片结果"]')!.click());
+    expect(primary.classList.contains("is-result-moving")).toBe(true);
+    const startPath = path();
+    act(() => tick(performance.now() + 60));
+    const midway = path();
+    expect(midway).not.toBe(startPath);
+    act(() => tick(performance.now() + 320));
+    expect(primary.classList.contains("is-result-moving")).toBe(false);
+    expect(path()).not.toBe(midway);
+    expect(path()).toBe(wire());
+    expect(state.view?.doc.edges).toEqual(initial.doc.edges);
   } finally {
     act(() => root.unmount());
     host.remove();

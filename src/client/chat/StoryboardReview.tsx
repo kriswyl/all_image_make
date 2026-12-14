@@ -1,8 +1,10 @@
+import { SelectField } from "../ui/SelectMenu";
 import { LoadingIndicator } from "../ui/LoadingIndicator";
 import { useCallback, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { ArrowUpRight, Check, ChevronDown, Clapperboard, Film, Layers3, ListChecks, MoreHorizontal, Settings2, Text, X } from "lucide-react";
 import { api } from "../api";
+import { ChatThumbnail } from "./ChatThumbnail";
 import { assembleStoryboardPrompt, type StoryboardPreviewBoard, type StoryboardProject, type StoryboardProjectData } from "../../shared/storyboard-project";
 import type { Asset, TaskStatus } from "../../shared/types";
 import { StoryboardPreview } from "./StoryboardPreview";
@@ -343,9 +345,9 @@ export function StoryboardReview({ id, onClose, onToast, onImport }: {
                 onClear={() => { setSelected(new Set()); setSelectedOnly(false); }} onAdd={data.shots.length < 60 ? addShot : null} />
               {shot && view === "shots" ? <>
                 <StoryboardShotEditor key={shot.id} shot={shot} index={active} count={allRows.length} media={media.get(shot.id)}
-                  boardPicker={boards.length > 1 ? <label className="storydesk-board-select"><span>素材来源</span><select aria-label="预览画布" value={boardId} onChange={(event) => setBoardId(event.target.value)}>
+                  boardPicker={boards.length > 1 ? <label className="storydesk-board-select"><span>素材来源</span><SelectField ariaLabel="预览画布" value={boardId} onChange={selected => setBoardId(selected)}>
                     {boards.map((board) => <option key={board.id} value={board.id}>{board.title}</option>)}
-                  </select></label> : undefined}
+                  </SelectField></label> : undefined}
                   splitSuggestion={splitSuggestion?.shotId === shot.id ? splitSuggestion.shots : undefined}
                   onPatch={(patch) => changeShot(active, patch)} onMove={(delta) => move(active, delta)} onRemove={() => remove(active)}
                   onSplit={() => void suggestSplit()} onApplySplit={applySplit} onDismissSplit={() => setSplitSuggestion(null)}
@@ -440,7 +442,7 @@ function StoryboardReferencePicker({ onClose, onChoose }: { onClose: () => void;
       <header><strong>选择设定参考图</strong><button type="button" className="icon-button" aria-label="关闭素材选择" onClick={onClose}><X size={16} /></button></header>
       <p>选择公共素材库中的单张图片；保存分镜后会在导入画布时自动复用。</p>
       <input value={query} onChange={(e) => setQuery(e.target.value)} aria-label="搜索参考图" placeholder="搜索素材名称或提示词" />
-      <div className="story-reference-grid">{items.map((asset) => <button key={asset.id} type="button" onClick={() => onChoose(asset)} title={asset.title || asset.fileName}><img src={api.assetUrl(asset.thumbUrl || asset.url)} onError={(e) => { e.currentTarget.onerror = null; e.currentTarget.src = api.assetUrl(asset.url); }} alt="" /><span>{asset.title || asset.fileName}</span></button>)}{!loading && !items.length && !error ? <p>没有找到图片，可先在素材管理或画布中上传。</p> : null}</div>
+      <div className="story-reference-grid">{items.map((asset) => <button key={asset.id} type="button" onClick={() => onChoose(asset)} title={asset.title || asset.fileName}><ChatThumbnail asset={asset} /><span>{asset.title || asset.fileName}</span></button>)}{!loading && !items.length && !error ? <p>没有找到图片，可先在素材管理或画布中上传。</p> : null}</div>
       {error ? <span className="story-review-error" role="alert">{error}</span> : null}
       {hasMore ? <button type="button" className="secondary-button" disabled={loading} onClick={() => void more()}>加载更多</button> : null}
       {loading ? <span><LoadingIndicator variant="dots" size={24} /> 加载中…</span> : null}

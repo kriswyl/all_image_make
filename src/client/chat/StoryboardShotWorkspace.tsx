@@ -1,6 +1,8 @@
+import { SelectField } from "../ui/SelectMenu";
 import { useState, type ReactNode } from "react";
 import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Clapperboard, Film, ImageIcon, PanelRight, Plus, Sparkles, Trash2 } from "lucide-react";
 import { api } from "../api";
+import { ChatThumbnail } from "./ChatThumbnail";
 import type { StoryboardPreviewBoard, StoryboardProjectData } from "../../shared/storyboard-project";
 
 export type StoryboardShot = StoryboardProjectData["shots"][number];
@@ -33,10 +35,10 @@ export function StoryboardShotRail({ rows, active, selected, media, filter, scen
 }) {
   return <aside className="storydesk-rail" aria-label="镜头列表">
     <div className="storydesk-rail-tools">
-      <select aria-label="筛选场景" value={filter} onChange={(event) => onFilter(event.target.value)}>
+      <SelectField ariaLabel="筛选场景" value={filter} onChange={selected => onFilter(selected)}>
         <option value="">全部场景</option>
         {scenes.map((scene) => <option key={scene}>{scene}</option>)}
-      </select>
+      </SelectField>
       <div>
         <button type="button" className="storydesk-link" disabled={!rows.length} onClick={onSelectRows} title="最多选中前 30 镜">选中当前列表</button>
         <button type="button" className="storydesk-link" disabled={!selected.size} onClick={onClear}>清空</button>
@@ -52,11 +54,7 @@ export function StoryboardShotRail({ rows, active, selected, media, filter, scen
             <button type="button" aria-current={active === index ? "true" : undefined}
               aria-label={`查看第 ${index + 1} 镜`} onClick={() => onActivate(index)}>
               <span className="storydesk-rail-frame">
-                {frame?.image ? <img src={api.assetUrl(frame.image.thumbUrl || frame.image.url)} alt="" loading="lazy" onError={(event) => {
-                  const url = api.assetUrl(frame.image!.url);
-                  if (event.currentTarget.getAttribute("src") !== url) event.currentTarget.src = url;
-                  else event.currentTarget.hidden = true;
-                }} /> : frame?.video ? <Film size={15} /> : <Clapperboard size={15} />}
+                {frame?.image ? <ChatThumbnail asset={frame.image} /> : frame?.video ? <Film size={15} /> : <Clapperboard size={15} />}
               </span>
               <span className="storydesk-row-text"><strong>{shotNumber(index)} <span>{shot.shotSize || "镜头"}</span></strong>
                 <small title={shot.prompt}>{shot.prompt || "待填写首帧"}</small></span>
@@ -110,7 +108,7 @@ export function StoryboardShotEditor({ shot, index, count, media, boardPicker, s
       {media?.video || media?.image ? <figure className="storydesk-shot-media">
         <div key={media.video?.id ?? media.image?.id}>
           {media.video ? <video src={api.assetUrl(media.video.url)} controls preload="metadata" playsInline />
-            : <img src={api.assetUrl(media.image!.url)} alt={`第 ${index + 1} 镜画面`} />}
+            : <ChatThumbnail asset={media.image!} alt={`第 ${index + 1} 镜画面`} />}
         </div>
         <figcaption><span>{media.video ? <Film size={14} /> : <ImageIcon size={14} />}{media.video ? "画布视频" : "画布首帧"}</span>{boardPicker}</figcaption>
       </figure> : <div className="storydesk-no-media"><span><ImageIcon size={15} />此镜头暂无画布画面</span>{boardPicker}</div>}

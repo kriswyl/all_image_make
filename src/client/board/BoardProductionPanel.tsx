@@ -1,3 +1,4 @@
+import { SelectField } from "../ui/SelectMenu";
 import { useEffect, useState } from "react";
 import { Check, Clapperboard, Crosshair, Film, Play, RefreshCw, X } from "lucide-react";
 import { api } from "../api";
@@ -66,17 +67,17 @@ export function BoardProductionPanel({ boardId, projectIds, boardVersion, onLoca
   return <aside className="board-command-panel board-project-panel" aria-label="分镜制作">
     <header><Clapperboard size={17} /><strong>{project?.name || "分镜制作"}</strong><button type="button" className="icon-button" onClick={onClose} aria-label="关闭制作面板"><X size={16} /></button></header>
     <div className="board-command-toolbar">
-      {projectIds.length > 1 ? <select aria-label="选择关联分镜" value={projectId} onChange={(event) => { setChosenProject(event.target.value); setSelected([]); }}>
-        {projectIds.map((id, index) => <option key={id} value={id}>{project?.id === id ? project.name : `分镜项目 ${index + 1}`}</option>)}</select> : null}
-      {project && project.boards.length > 1 ? <select aria-label="项目画布" value={boardId} onChange={(event) => onSwitch(event.target.value)}>
-        {project.boards.map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}</select> : null}
+      {projectIds.length > 1 ? <SelectField ariaLabel="选择关联分镜" value={projectId} onChange={selected => { setChosenProject(selected); setSelected([]); }}>
+        {projectIds.map((id, index) => <option key={id} value={id}>{project?.id === id ? project.name : `分镜项目 ${index + 1}`}</option>)}</SelectField> : null}
+      {project && project.boards.length > 1 ? <SelectField ariaLabel="项目画布" value={boardId} onChange={selected => onSwitch(selected)}>
+        {project.boards.map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}</SelectField> : null}
       <button type="button" className="secondary-button compact" disabled={!project || busy} onClick={() => project && onReview(project.id)}><Film size={14} />打开审阅</button>
       <button type="button" className="icon-button" aria-label="刷新项目" onClick={() => setReload((current) => current + 1)}><RefreshCw size={14} /></button>
     </div>
     <div className="board-command-toolbar">
-      <select aria-label="筛选镜头" value={filter} onChange={(event) => setFilter(event.target.value as typeof filter)}>
+      <SelectField ariaLabel="筛选镜头" value={filter} onChange={selected => setFilter(selected as typeof filter)}>
         <option value="all">全部镜头</option><option value="references">参考图有更新</option><option value="failed">有失败结果</option>
-      </select>
+      </SelectField>
       <button type="button" className="secondary-button compact" disabled={busy || !outdated} onClick={() => void updateReferences()}>更新所选引用</button>
       <button type="button" className="secondary-button compact" disabled={busy || !runnable.length} onClick={() => onRun(runnable)}><Play size={13} />运行未定版</button>
     </div>

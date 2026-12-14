@@ -11,7 +11,9 @@
  * - 节点 `ref`（n1、n2…）稳定不变，Agent 和用户都靠它指代节点。
  */
 import { z } from "zod";
-import { IMAGE_SIZE_VALUES } from "./types.js";
+import { IMAGE_COMPLEXITIES } from "./gpt-image-parameters.js";
+import { seedreamOptionsSchema } from "./seedream.js";
+import { BANANA_3_SIZES, bananaOptionsSchema } from "./gemini-image.js";
 import type { ConversationVideoMode } from "./video-capabilities.js";
 
 export const BOARD_DOC_VERSION = 1;
@@ -120,8 +122,11 @@ const generationParamShape = {
   model: z.string().max(200).optional(),
   channelId: z.string().max(80).optional(),
   size: z.string().max(60).optional(),
-  imageSize: z.enum(IMAGE_SIZE_VALUES).optional(),
+  imageSize: z.enum(BANANA_3_SIZES).optional(),
   quality: z.string().max(40).optional(),
+  complexity: z.enum(IMAGE_COMPLEXITIES).nullable().optional(),
+  bananaOptions: bananaOptionsSchema.optional(),
+  seedreamOptions: seedreamOptionsSchema.optional(),
   negativePrompt: z.string().max(2_000).optional(),
   aspectRatio: z.string().max(20).optional(),
   /** 万相 / Seedance 认的是 `ratio`，可灵和 Grok 认 `aspectRatio`，两个字段互不顶替 */
@@ -186,6 +191,9 @@ export const imageNodeSchema = z.object({
   imageResultGroup: z.object({
     memberIds: z.array(nodeIdSchema).min(1).max(BOARD_LIMITS.maxCount - 1),
     expanded: z.boolean().default(false),
+    primaryId: nodeIdSchema.optional(),
+    layout: z.enum(["row", "grid", "column"]).optional(),
+    corner: z.enum(["se", "sw", "ne", "nw"]).optional(),
   }).optional(),
   naturalWidth: z.number().int().positive().optional(),
   naturalHeight: z.number().int().positive().optional(),
@@ -225,9 +233,12 @@ export const configNodeSchema = z.object({
   model: z.string().max(200).optional(),
   channelId: z.string().max(80).optional(),
   size: z.string().max(60).optional(),
-  /** gemini 系渠道只认 imageSize（1K / 2K / 4K） */
-  imageSize: z.enum(IMAGE_SIZE_VALUES).optional(),
+  /** Gemini 使用 imageSize，8K 仅限 Nano Banana 3 */
+  imageSize: z.enum(BANANA_3_SIZES).optional(),
   quality: z.string().max(40).optional(),
+  complexity: z.enum(IMAGE_COMPLEXITIES).nullable().optional(),
+  bananaOptions: bananaOptionsSchema.optional(),
+  seedreamOptions: seedreamOptionsSchema.optional(),
   negativePrompt: z.string().max(2_000).optional(),
   aspectRatio: z.string().max(20).optional(),
   /** 万相 / Seedance 认的是 `ratio`，可灵和 Grok 认 `aspectRatio`，两个字段互不顶替 */
@@ -375,6 +386,7 @@ export interface BoardSummary {
 export interface BoardView {
   id: string;
   title: string;
+  projectId?: string;
   doc: BoardDoc;
   viewport: BoardViewport;
   selection: string[];

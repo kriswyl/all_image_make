@@ -1,10 +1,17 @@
+import { BananaOptionsFields } from "../ui/BananaOptionsFields";
+import { geminiSizes, GEMINI_IMAGE_RATIOS, supportsBanana3 } from "../../shared/gemini-image";
+import { SelectField, SuggestInput } from "../ui/SelectMenu";
 import { useEffect, useRef, useState } from "react";
 import { AlertCircle, Check, ChevronDown, ImageIcon, Maximize2, Minus, Sparkles, X } from "lucide-react";
 import { api } from "../api";
+import { ChatThumbnail } from "./ChatThumbnail";
 import { confirmGeneration } from "../generation-confirm";
 import { GenerationActivity, statusLabels, terminalStatuses } from "../task-ui";
 import { OPENAI_SIZE_PRESETS } from "../../shared/image-sizes";
-import { SEEDREAM_ADAPTER, SEEDREAM_RATIOS, SEEDREAM_SIZES, SEEDREAM_SIZE_HINT } from "../../shared/seedream";
+import { SEEDREAM_ADAPTER, SEEDREAM_RATIOS, SEEDREAM_SIZES, SEEDREAM_SIZE_HINT, supportsSeedreamOptions } from "../../shared/seedream";
+import { supportsGptImageComplexity, type ImageComplexity } from "../../shared/gpt-image-parameters";
+import { SeedreamOptionsFields } from "../ui/SeedreamOptionsFields";
+import { ParameterFields } from "../ui/ParameterPanel";
 import { modelSupportsNegativePrompt } from "../../shared/channel-fields";
 import type { Asset, Task, TaskStatus } from "../../shared/types";
 import type { StoryboardProjectData } from "../../shared/storyboard-project";
@@ -27,7 +34,7 @@ export function StoryboardAssetGenerator({ sessionId, visible, kind, item, style
   const [prompt, setPrompt] = useState(() => [`${label}设定图：${item.name}。`, item.prompt, guide, style ? `视觉风格：${style}` : ""].filter(Boolean).join(" "));
   const [choices, setChoices] = useState<ImageChoice[]>([]);
   const [params, setParams] = useState<ImageDraft>({ ...defaultImageDraft });
-  const updateParam = (key: keyof ImageDraft, value: string) => setParams((current) => ({ ...current, [key]: value }));
+  const updateParam = <K extends keyof ImageDraft,>(key: K, value: ImageDraft[K]) => setParams((current) => ({ ...current, [key]: value }));
   const [alias, setAlias] = useState("");
   const [tasks, setTasks] = useState<Task[]>([]);
   const [submitting, setSubmitting] = useState(false);
@@ -76,7 +83,7 @@ export function StoryboardAssetGenerator({ sessionId, visible, kind, item, style
     const model = choices.find((entry) => entry.alias === alias);
     if (!model || !prompt.trim() || generating) return;
     let parameters: ReturnType<typeof imageGenerationParameters>;
-    try { parameters = imageGenerationParameters(model.adapterType, params); }
+    try { parameters = imageGenerationParameters(model.adapterType, params, model.model); }
     catch (e) { setError(e instanceof Error ? e.message : "参数有误"); return; }
     if (!confirmGeneration({ kind: `${label}参考图生成`, model: model.model, channel: model.channelName, detail: `请求数量：${parameters.count ?? 1} 张${item.assetId ? "；生成后可选择替换当前参考图" : ""}` })) return;
     setSubmitting(true); setError(""); setPollError(false); setTasks([]); setPreviewId(null);
@@ -98,6 +105,8 @@ export function StoryboardAssetGenerator({ sessionId, visible, kind, item, style
   const selectedModel = currentModel?.model ?? "";
   const adapter = currentModel?.adapterType ?? "";
   const openai = ["openai-images", "openai-chat-image", "generic-json"].includes(adapter);
+  const supportsComplexity = supportsGptImageComplexity(adapter, selectedModel);
+  const banana = supportsBanana3(adapter, selectedModel);
   const gemini = adapter === "gemini-content";
   const seedream = adapter === SEEDREAM_ADAPTER;
   const mj = adapter === "midjourney";
@@ -121,7 +130,10 @@ export function StoryboardAssetGenerator({ sessionId, visible, kind, item, style
       <div className="story-generator-inputs">
       <div className="story-generator-model"><span>生图模型</span>
         <ModelPicker kind="image" ariaLabel="参考图生图模型" options={choices.map((entry) => ({ value: entry.alias, model: entry.model, channelName: entry.channelName }))}
-          value={alias} onChange={setAlias} disabled={generating || loading || !choices.length} menuPlacement="down" portalContainer={panel}
+          value={alias} onChange={value => {
+            setAlias(value);
+            setParams(current => ({ ...current, bananaOptions: undefined, imageSize: current.imageSize === "8K" ? "" : current.imageSize, seedreamOptions: undefined, quality: "", complexity: undefined }));
+          }} disabled={generating || loading || !choices.length} menuPlacement="down" portalContainer={panel}
           placeholder={loading ? "正在读取模型…" : "暂无可用模型"} />
         {currentModel ? <small>{currentModel.channelName}</small> : null}
         {!loading && !choices.length ? <small>请先在模型设置中添加生图模型。</small> : null}
@@ -130,43 +142,55 @@ export function StoryboardAssetGenerator({ sessionId, visible, kind, item, style
       {openai || gemini || mj || seedream ? <h3>生成参数</h3> : null}
       <div className="story-generator-grid">
         {seedream ? <>
-          <label>清晰度<select value={params.seedreamTier} disabled={generating} onChange={e => updateParam("seedreamTier", e.target.value)}>
+          <label>清晰度<SelectField ariaLabel="清晰度" value={params.seedreamTier} disabled={generating} onChange={selected => updateParam("seedreamTier", selected)}>
             {SEEDREAM_SIZES.map(value => <option key={value}>{value}</option>)}<option value="custom">自定义</option>
-          </select></label>
+          </SelectField></label>
           {params.seedreamTier === "custom" ? <label>自定义宽×高
             <input value={params.seedreamCustomSize} disabled={generating} placeholder="例如 1536x1024" title={SEEDREAM_SIZE_HINT}
               onChange={e => updateParam("seedreamCustomSize", e.target.value)} />
-          </label> : <label>画幅比例<select value={params.seedreamRatio} disabled={generating} onChange={e => updateParam("seedreamRatio", e.target.value)}>
+          </label> : <label>画幅比例<SelectField ariaLabel="画幅比例" value={params.seedreamRatio} disabled={generating} onChange={selected => updateParam("seedreamRatio", selected)}>
             <option value="">自动</option>{SEEDREAM_RATIOS.map(value => <option key={value}>{value}</option>)}
-          </select></label>}
+          </SelectField></label>}
           <label>数量<input type="number" min="1" max="8" step="1" value={params.count} disabled={generating} onChange={e => updateParam("count", e.target.value)} /></label>
         </> : null}
         {openai ? <>
-          <label>图片尺寸<input list="story-generator-sizes" value={params.size} disabled={generating} placeholder="自动，或输入宽x高" onChange={(e) => updateParam("size", e.target.value)} /><datalist id="story-generator-sizes">{OPENAI_SIZE_PRESETS.map((size) => <option value={size} key={size} />)}</datalist><small>可选择预设或自定义尺寸，具体支持范围由上游决定。</small></label>
-          <label>质量<select value={params.quality} disabled={generating} onChange={(e) => updateParam("quality", e.target.value)}><option value="">自动</option><option value="low">低</option><option value="medium">中</option><option value="high">高</option></select></label>
+          <label>图片尺寸<SuggestInput ariaLabel="图片尺寸" suggestions={[...OPENAI_SIZE_PRESETS]} value={params.size} disabled={generating}
+            placeholder="自动，或输入宽 × 高" onChange={value => updateParam("size", value)} /></label>
+          <label>质量<SelectField ariaLabel="质量" value={params.quality} disabled={generating} onChange={selected => updateParam("quality", selected)}>
+            <option value="">自动</option><option value="low">低</option><option value="medium">中</option><option value="high">高</option>
+            {supportsComplexity ? <><option value="xhigh">极高</option><option value="max">最高</option></> : null}
+          </SelectField></label>
+          {supportsComplexity ? <label>复杂度<SelectField ariaLabel="复杂度" value={params.complexity ?? ""} disabled={generating}
+            onChange={selected => updateParam("complexity", (selected || null) as ImageComplexity | null)}>
+            <option value="">自动</option><option value="low">低</option><option value="medium">中</option><option value="high">高</option>
+          </SelectField></label> : null}
           <label>数量<input type="number" min="1" max="8" step="1" value={params.count} disabled={generating} onChange={(e) => updateParam("count", e.target.value)} /></label>
-          <label>输出格式<select value={params.outputFormat} disabled={generating} onChange={(e) => updateParam("outputFormat", e.target.value)}><option value="">自动</option><option value="png">PNG</option><option value="jpeg">JPEG</option><option value="webp">WebP</option></select></label>
+          <label>输出格式<SelectField ariaLabel="输出格式" value={params.outputFormat} disabled={generating} onChange={selected => updateParam("outputFormat", selected)}><option value="">自动</option><option value="png">PNG</option><option value="jpeg">JPEG</option><option value="webp">WebP</option></SelectField></label>
         </> : null}
-        {gemini || mj ? <label>画幅比例<input list="story-generator-ratios" value={params.aspectRatio} disabled={generating} placeholder="自动，或输入 16:9" onChange={(e) => updateParam("aspectRatio", e.target.value)} /><datalist id="story-generator-ratios">{["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9"].map((value) => <option value={value} key={value} />)}</datalist></label> : null}
-        {gemini ? <label>输出尺寸<select value={params.imageSize} disabled={generating} onChange={(e) => updateParam("imageSize", e.target.value)}><option value="">自动</option><option>1K</option><option>2K</option><option>4K</option></select></label> : null}
-        {mj ? <label>模型版本<select value={params.midjourneyVersion} disabled={generating} onChange={(e) => updateParam("midjourneyVersion", e.target.value)}><option value="">默认</option>{["8.2", "7", "6.1", "6"].map((value) => <option key={value}>{value}</option>)}</select></label> : null}
+        {gemini || mj ? <label>画幅比例<SuggestInput ariaLabel="画幅比例" suggestions={gemini ? [...GEMINI_IMAGE_RATIOS] : ["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9"]}
+          value={params.aspectRatio} disabled={generating} placeholder="自动，或输入 16:9" onChange={value => updateParam("aspectRatio", value)} /></label> : null}
+        {gemini ? <label>输出尺寸<SelectField ariaLabel="输出尺寸" value={params.imageSize} disabled={generating} onChange={selected => updateParam("imageSize", selected)}><option value="">自动</option>{geminiSizes(banana).map(value => <option key={value}>{value}</option>)}</SelectField></label> : null}
+        {mj ? <label>模型版本<SelectField ariaLabel="模型版本" value={params.midjourneyVersion} disabled={generating} onChange={selected => updateParam("midjourneyVersion", selected)}><option value="">默认</option>{["8.2", "7", "6.1", "6"].map((value) => <option key={value}>{value}</option>)}</SelectField></label> : null}
       </div>
       <details className="story-generator-advanced"><summary>高级参数<ChevronDown size={14} /></summary><div className="story-generator-grid">
-        {seedream ? <label>AI 生成水印<select value={params.seedreamWatermark} disabled={generating} onChange={e => updateParam("seedreamWatermark", e.target.value)}>
-          <option value="true">开启</option><option value="false">关闭</option>
-        </select></label> : null}
+        {banana && <BananaOptionsFields textOnly value={params.bananaOptions} onChange={value => updateParam("bananaOptions", value)} disabled={generating} />}
+        {seedream ? <SeedreamOptionsFields textOnly model={selectedModel}
+          value={supportsSeedreamOptions(adapter, selectedModel) ? params.seedreamOptions ?? {} : undefined}
+          onChange={value => updateParam("seedreamOptions", value)} watermark={params.seedreamWatermark === "true"}
+          onWatermarkChange={checked => updateParam("seedreamWatermark", String(checked))} disabled={generating} /> : null}
         {openai && !modelSupportsNegativePrompt(selectedModel) ? null : openai || mj ? <label className="wide">负面提示词<textarea rows={2} maxLength={10000} value={params.negativePrompt} disabled={generating} placeholder="不希望出现的内容" onChange={(e) => updateParam("negativePrompt", e.target.value)} /></label> : null}
         {openai ? <>
-          <label>背景<select value={params.background} disabled={generating} onChange={(e) => updateParam("background", e.target.value)}><option value="">自动</option><option value="opaque">不透明</option><option value="transparent">透明</option></select></label>
-          <label>风格<select value={params.style} disabled={generating} onChange={(e) => updateParam("style", e.target.value)}><option value="">自动</option><option value="vivid">Vivid</option><option value="natural">Natural</option></select></label>
-          <label>内容审核<select value={params.moderation} disabled={generating} onChange={(e) => updateParam("moderation", e.target.value)}><option value="">自动</option><option value="low">低限制</option></select></label>
-          <label>响应格式<select value={params.responseFormat} disabled={generating} onChange={(e) => updateParam("responseFormat", e.target.value)}><option value="">自动</option><option value="url">URL</option><option value="b64_json">Base64</option></select></label>
+          <label>背景<SelectField ariaLabel="背景" value={params.background} disabled={generating} onChange={selected => updateParam("background", selected)}><option value="">自动</option><option value="opaque">不透明</option><option value="transparent">透明</option></SelectField></label>
+          <label>风格<SelectField ariaLabel="风格" value={params.style} disabled={generating} onChange={selected => updateParam("style", selected)}><option value="">自动</option><option value="vivid">Vivid</option><option value="natural">Natural</option></SelectField></label>
+          <label>内容审核<SelectField ariaLabel="内容审核" value={params.moderation} disabled={generating} onChange={selected => updateParam("moderation", selected)}><option value="">自动</option><option value="low">低限制</option></SelectField></label>
+          <label>响应格式<SelectField ariaLabel="响应格式" value={params.responseFormat} disabled={generating} onChange={selected => updateParam("responseFormat", selected)}><option value="">自动</option><option value="url">URL</option><option value="b64_json">Base64</option></SelectField></label>
         </> : null}
         {gemini ? <>
           {([ ["temperature", "温度", "0", "2", "0.1"], ["topP", "Top P", "0", "1", "0.01"], ["topK", "Top K", "1", "100", "1"], ["maxOutputTokens", "最大输出 Token", "1", "32768", "1"], ["seed", "随机种子", "0", "2147483647", "1"] ] as const).map(([field, text, min, max, step]) => <label key={field}>{text}<input type="number" min={min} max={max} step={step} placeholder="自动" value={params[field]} disabled={generating} onChange={(e) => updateParam(field, e.target.value)} /></label>)}
-          <label>响应模态<select value={params.responseModalities} disabled={generating} onChange={(e) => updateParam("responseModalities", e.target.value)}><option value="IMAGE">仅图片</option><option value="TEXT,IMAGE">文本与图片</option></select></label>
+          <label>响应模态<SelectField ariaLabel="响应模态" value={params.responseModalities} disabled={generating} onChange={selected => updateParam("responseModalities", selected)}><option value="IMAGE">仅图片</option><option value="TEXT,IMAGE">文本与图片</option></SelectField></label>
         </> : null}
-        <label>超时时间（秒）<input type="number" min="10" max="1800" step="1" value={params.timeoutSeconds} disabled={generating} onChange={(e) => updateParam("timeoutSeconds", e.target.value)} /></label>
+        <div className="parameter-panel"><ParameterFields fields={[{ kind: "number", label: "超时时间（秒）", min: 10, max: 1800,
+          value: params.timeoutSeconds, disabled: generating, onChange: value => updateParam("timeoutSeconds", value === undefined ? "" : String(value)) }]} /></div>
         {!seedream ? <label className="wide">渠道额外参数（JSON）<textarea rows={3} value={params.raw} disabled={generating} spellCheck={false} onChange={(e) => updateParam("raw", e.target.value)} /><small>仅在需要传递渠道特有字段时填写。</small></label> : null}
       </div></details>
       {error ? <p className="story-review-error" role="alert">{error}</p> : null}
@@ -185,10 +209,7 @@ export function StoryboardAssetGenerator({ sessionId, visible, kind, item, style
             <button type="button" className="story-generator-thumb" aria-label={`放大查看图片 ${index + 1}`} onClick={(event) => {
               previewTrigger.current = event.currentTarget; setPreviewId(asset.id);
             }}>
-              <img src={api.assetUrl(asset.thumbUrl || asset.url)} alt="" onError={(event) => {
-                const fallback = api.assetUrl(asset.url);
-                if (event.currentTarget.getAttribute("src") !== fallback) event.currentTarget.src = fallback;
-              }} /><span><Maximize2 size={16} /></span>
+              <ChatThumbnail asset={asset} /><span><Maximize2 size={16} /></span>
             </button>
             <div><small>图片 {index + 1}</small><button type="button" className="storydesk-button" disabled={item.assetId === asset.id}
               onClick={() => onChoose(asset)}><Check size={14} />{item.assetId === asset.id ? "已使用" : "使用"}</button></div>

@@ -9,6 +9,8 @@
  * 对话里由 Agent 生成模板，也可以由分镜表自动转成模板。
  */
 import { z } from "zod";
+import { IMAGE_COMPLEXITIES } from "./gpt-image-parameters.js";
+import { seedreamOptionsSchema } from "./seedream.js";
 import {
   BOARD_AUDIO_KINDS, BOARD_EDGE_ROLES, BOARD_LIMITS, BOARD_VIDEO_MODES,
   type BoardDoc,
@@ -25,6 +27,8 @@ export const templateConfigSchema = z.object({
   size: z.string().max(60).optional(),
   imageSize: z.enum(IMAGE_SIZE_VALUES).optional(),
   quality: z.string().max(40).optional(),
+  complexity: z.enum(IMAGE_COMPLEXITIES).nullable().optional(),
+  seedreamOptions: seedreamOptionsSchema.optional(),
   negativePrompt: z.string().max(2_000).optional(),
   aspectRatio: z.string().max(20).optional(),
   seed: z.number().int().min(0).max(2_147_483_647).optional(),

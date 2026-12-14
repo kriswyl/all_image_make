@@ -33,7 +33,7 @@ it("shows the resolved role and edits or removes only the selected video referen
   const generate = vi.fn();
   const noop = () => {};
   const assets = new Map<string, Asset>([["asset-cat", {
-    id: "asset-cat", title: "窗边小猫", fileName: "cat.png", url: "/assets/cat.png", mimeType: "image/png",
+    id: "asset-cat", title: "窗边小猫", fileName: "cat.png", url: "/assets/cat.png", thumbUrl: "/thumb/cat.webp", mimeType: "image/png",
   } as Asset]]);
   function Harness() {
     const [doc, setDoc] = useState<BoardDoc>(initial);
@@ -60,7 +60,7 @@ it("shows the resolved role and edits or removes only the selected video referen
     expect(button("窗边小猫").textContent).toContain("首帧");
     const tile = button("窗边小猫").parentElement!;
     act(() => tile.dispatchEvent(new MouseEvent("pointerover", { bubbles: true })));
-    expect(document.querySelector(".board-reference-hover img")?.getAttribute("src")).toContain("/assets/cat.png");
+    expect(document.querySelector(".board-reference-hover img")?.getAttribute("src")).toContain("/thumb/cat.webp");
     act(() => tile.dispatchEvent(new MouseEvent("pointerout", { bubbles: true, relatedTarget: document.body })));
     expect(document.querySelector(".board-reference-hover")).toBeNull();
     act(() => button("生成方式：首帧生视频").click());
@@ -89,8 +89,8 @@ it("shows the resolved role and edits or removes only the selected video referen
     act(() => button("窗边小猫").dispatchEvent(new MouseEvent("dblclick", { bubbles: true })));
     expect(locate).toHaveBeenLastCalledWith("first");
     act(() => button("窗边小猫").click());
-    const role = detail().querySelector<HTMLSelectElement>("select")!;
-    act(() => { role.value = "reference"; role.dispatchEvent(new Event("change", { bubbles: true })); });
+    act(() => detail().querySelector<HTMLButtonElement>('[aria-label="用作"]')!.click());
+    act(() => button("参考图", document.body).click());
     expect(button("窗边小猫").textContent).toContain("参考图");
     act(() => button("移除引用 图片3").click());
     expect(button("窗边小猫")).toBeUndefined();

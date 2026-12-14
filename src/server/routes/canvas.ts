@@ -1,13 +1,16 @@
 import multer from "multer";
 import { z } from "zod";
+import { IMAGE_COMPLEXITIES } from "../../shared/gpt-image-parameters.js";
+import { seedreamOptionsSchema } from "../../shared/seedream.js";
 import { imageOutputFormatSchema } from "../../shared/image-formats.js";
 import { BOARD_AUDIO_KINDS, BOARD_TIMEOUT, BOARD_VIDEO_MODES } from "../../shared/board.js";
-import { IMAGE_SIZE_VALUES } from "../../shared/types.js";
+import { BANANA_3_SIZES, bananaOptionsSchema } from "../../shared/gemini-image.js";
 import { StylePresetError, type AppDatabase } from "../db.js";
 import type { KeyStore } from "../key-store.js";
 import { AppError, type TaskRunner } from "../tasks.js";
 import { claimBoardFrame, completeBoardFrame } from "../board-frame-broker.js";
 import { addAssetsToBoard, createBoard, deleteBoard, getBoard, importBoard, listBoardAssets, listBoardHistory, listBoards, linkBoardAsset, redoBoard, removeBoardAsset, renameBoard, restoreBoardVersion, saveBoard, saveBoardSelection, saveBoardUiState, saveBoardViewport, storeBoardUpload, undoBoard } from "../board.js";
+import { requireBoard } from "../board-core.js";
 import { cancelBoardTask, generateBoardConfig, retryBoardTask } from "../board-generation.js";
 import { cleanupMigratedStoryboards, createBoardFromTemplate, importTemplateIntoBoard, migrateAllStoryboards, saveBoardSelectionTemplate } from "../canvas-template.js";
 import { ok, fail, asyncHandler, routeParam } from "./http.js";
@@ -24,6 +27,7 @@ const boardUpload = multer({
 const packageUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_BOARD_PACKAGE_BYTES, files: 1, fields: 0 } });
 
 const boardCreateSchema = z.object({
+  projectId: z.uuid().optional(),
   title: z.string().trim().max(80).optional(),
 });
 
@@ -52,6 +56,13 @@ const boardBridgeSchema = z.object({
     title: z.string().trim().max(80).optional(),
     prompt: z.string().max(20000).optional(),
   })).min(1).max(50),
+});
+
+const projectAssetsQuery = z.object({
+  kind: z.enum(["all", "image", "video", "audio"]).default("all"),
+  q: z.string().trim().max(160).default(""),
+  limit: z.coerce.number().int().min(1).max(100).default(48),
+  offset: z.coerce.number().int().min(0).default(0),
 });
 
 const templateValuesSchema = z.record(z.string().min(1).max(80), z.object({ text: z.string().max(20000).optional(), assetId: z.string().min(1).max(80).optional() }));
@@ -94,8 +105,11 @@ const boardGenerateSchema = z.object({
     prompt: z.string().max(20000).optional(),
     model: z.string().trim().max(80).optional(),
     size: z.string().trim().max(60).optional(),
-    imageSize: z.enum(IMAGE_SIZE_VALUES).optional(),
+    imageSize: z.enum(BANANA_3_SIZES).optional(),
     quality: z.string().trim().max(40).optional(),
+    complexity: z.enum(IMAGE_COMPLEXITIES).nullable().optional(),
+    bananaOptions: bananaOptionsSchema.optional(),
+    seedreamOptions: seedreamOptionsSchema.optional(),
     negativePrompt: z.string().trim().max(2_000).optional(),
     aspectRatio: z.string().trim().max(20).optional(),
     seed: z.coerce.number().int().min(0).max(2_147_483_647).optional(),
@@ -373,6 +387,19 @@ export function registerCanvasRoutes(app: Express, db: AppDatabase, runner: Task
       taskId: routeParam(req.params.taskId),
     })));
   }));
+
+  app.get("/api/boards/:id/project-assets", (req, res) => {
+    const board = requireBoard(db, routeParam(req.params.id));
+    const projectId = db.projects.conversationProjectId(board.threadId);
+    if (!projectId) throw new AppError("BOARD_PROJECT_NOT_FOUND", "画布未归入项目", 404);
+    const { q, ...page } = projectAssetsQuery.parse(req.query);
+    res.json(ok(db.projectAssetPage(projectId, { ...page, query: q })));
+  });
+
+  app.post("/api/boards/:id/project-assets/insert", (req, res) => {
+    const input = boardBridgeSchema.parse(req.body ?? {});
+    res.json(ok(addAssetsToBoard(db, routeParam(req.params.id), input.items, { projectSource: true })));
+  });
 
   app.get("/api/boards/:id/assets", (req, res) => {
     res.json(ok(listBoardAssets(db, routeParam(req.params.id))));

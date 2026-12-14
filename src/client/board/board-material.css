@@ -14,8 +14,8 @@
 .board-material-dialog {
   display: flex;
   flex-direction: column;
-  width: min(1080px, 100%);
-  height: min(720px, 100%);
+  width: min(1000px, 100%);
+  height: min(680px, 100%);
   min-height: 0;
   overflow: hidden;
   border: 1px solid var(--line);
@@ -43,7 +43,7 @@
   padding-inline: 22px;
 }
 
-.board-material-head { padding-block: 18px 14px; }
+.board-material-head { padding-block: 16px 12px; }
 .board-material-heading { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .board-material-heading h2 { margin: 0; font-size: 20px; font-weight: 650; line-height: 1.25; }
 .board-material-emblem {
@@ -259,8 +259,10 @@
 
 .board-material-empty,
 .board-material-more { display: grid; justify-items: center; gap: 8px; padding: 12px 0; color: var(--muted); font-size: 13px; }
-.board-material-empty { min-height: 100%; align-content: center; }
-.board-material-empty p { margin: 0 0 4px; }
+.board-material-empty { min-height: 100%; align-content: center; gap: 10px; text-align: center; }
+.board-material-empty-icon { display: grid; place-items: center; width: 48px; height: 48px; border-radius: 13px; color: var(--ink-soft); background: var(--surface-soft); }
+.board-material-empty p { margin: 0; color: var(--ink); font-size: 14px; font-weight: 600; }
+.board-material-empty > button { margin-top: 4px; }
 .board-material-more span[role="status"] { display: flex; align-items: center; gap: 8px; }
 
 .board-material-footer {

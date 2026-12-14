@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { clampScale, edgeClass, edgePath, fitBoardImageSize, nodesBounds, rectsIntersect } from "../src/client/board/board-geometry";
 import type { BoardNode } from "../src/shared/board";
+import { findImageResultPlacement, imageResultPhotoStack, placeResultNode } from "../src/shared/board-image-results";
 
 describe("画布几何计算", () => {
   it("图片节点在现有占位内保持原始的横竖比例", () => {
@@ -22,6 +23,25 @@ describe("画布几何计算", () => {
     expect(nodesBounds(nodes)).toEqual({ x: -100, y: -40, width: 200, height: 110 });
     expect(rectsIntersect(nodes[0]!, nodes[1]!)).toBe(false);
     expect(rectsIntersect(nodes[0]!, { x: -90, y: 35, width: 10, height: 10 })).toBe(true);
+  });
+
+  it("旋转照片的边界参与展开和新结果的碰撞检测", () => {
+    const anchor = { x: 0, y: 0, width: 200, height: 120 };
+    const stack = imageResultPhotoStack(anchor, 3);
+    expect(stack.poses.map(({ angle, scale }) => [angle, scale])).toEqual([[8, .95], [-7, .94], [3, .91]]);
+    expect(stack.poses[0]?.x).toBe(27);
+    expect(stack.poses[0]?.y).toBe(-12);
+    expect(stack.bounds.x).toBeLessThan(0);
+    expect(stack.bounds.x + stack.bounds.width).toBeGreaterThan(anchor.width);
+
+    const obstacle = { x: -28, y: 24, width: 12, height: 20 };
+    expect(findImageResultPlacement(anchor, 4, "grid", [obstacle])?.corner).toBe("se");
+    expect(findImageResultPlacement(anchor, 4, "grid", [obstacle], "se", stack.bounds)).toBeUndefined();
+
+    const primary = { ...anchor, id: "photo", type: "image", assetId: "a", imageResultGroup: { memberIds: ["second"], expanded: false } } as BoardNode;
+    const second = { ...anchor, x: 800, id: "second", type: "image", assetId: "b" } as BoardNode;
+    expect(placeResultNode([primary], { width: 50, height: 50 }, 225, 0)).toEqual({ x: 225, y: 0 });
+    expect(placeResultNode([primary, second], { width: 50, height: 50 }, 225, 0).y).toBeGreaterThan(0);
   });
 
   it("连线从起点右侧连接到终点左侧，保留角色样式", () => {

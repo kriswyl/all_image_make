@@ -5,9 +5,11 @@ import { AppError } from "./tasks.js";
 export function boardView(db: AppDatabase, board: BoardRecord): BoardView {
   const versions = db.listBoardHistoryVersions(board.id);
   const nodeIds = new Set(board.doc.nodes.map((node) => node.id));
+  const projectId = db.projects.conversationProjectId(board.threadId);
   return {
     id: board.id,
     title: board.title,
+    ...(projectId ? { projectId } : {}),
     doc: board.doc,
     viewport: board.viewport,
     // 撤销 / 外部修改后，选中集合里可能还留着已经被删掉的节点

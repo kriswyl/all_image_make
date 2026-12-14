@@ -1,53 +1,92 @@
 import type { BoardDoc, BoardNode, ImageBoardNode } from "./board.js";
 
-/** Keep the primary node and its connections in place; exchange only the displayed results. */
-export function promoteBoardImageResult(doc: BoardDoc, primaryId: string, memberId: string): BoardDoc {
-  const primary = doc.nodes.find((node) => node.id === primaryId);
-  const member = doc.nodes.find((node) => node.id === memberId);
-  if (primary?.type !== "image" || member?.type !== "image" || primary.id === member.id
-    || !primary.imageResultGroup?.memberIds.includes(memberId)
-    || primary.status === "loading" || member.status !== "succeeded" || !member.assetId) return doc;
+type ResultGroup = NonNullable<ImageBoardNode["imageResultGroup"]>;
+export type ImageResultLayout = NonNullable<ResultGroup["layout"]>;
+type Corner = NonNullable<ResultGroup["corner"]>;
+export type ImageResultPlacement = { layout: ImageResultLayout; corner: Corner; slots: NodeRect[] };
 
-  const result = (node: ImageBoardNode) => ({
-    assetId: node.assetId, taskId: node.taskId, resultIndex: node.resultIndex,
-    naturalWidth: node.naturalWidth, naturalHeight: node.naturalHeight,
-    source: node.source, status: node.status, error: node.error,
-  });
-  const updatedAt = new Date().toISOString();
+/** Designating a cover never changes what a node ID or edge refers to. */
+export function promoteBoardImageResult(doc: BoardDoc, ownerId: string, imageId: string): BoardDoc {
+  const owner = doc.nodes.find((node) => node.id === ownerId);
+  const image = doc.nodes.find((node) => node.id === imageId);
+  const group = owner?.type === "image" ? owner.imageResultGroup : undefined;
+  if (!group || (imageId !== ownerId && !group.memberIds.includes(imageId))
+    || image?.type !== "image" || image.status !== "succeeded" || !image.assetId
+    || (group.primaryId ?? ownerId) === imageId) return doc;
   return {
     ...doc,
-    nodes: doc.nodes.map((node) => node.id === primaryId ? { ...primary, ...result(member), updatedAt }
-      : node.id === memberId ? { ...member, ...result(primary), updatedAt } : node),
+    nodes: doc.nodes.map((node) => node.id === ownerId && node.type === "image"
+      ? { ...node, imageResultGroup: { ...group, primaryId: imageId } } : node),
   };
 }
 
-export function setBoardImageResultsExpanded(doc: BoardDoc, primaryId: string, expanded: boolean): BoardDoc {
-  const primary = doc.nodes.find((node) => node.id === primaryId);
-  const group = primary?.type === "image" ? primary.imageResultGroup : undefined;
-  if (!primary || !group || group.expanded === expanded) return doc;
-  const images = new Set(doc.nodes.filter((node) => node.type === "image").map((node) => node.id));
-  const memberIds = [...new Set(group.memberIds)].filter((id) => id !== primaryId && images.has(id));
-  const members = new Set(memberIds);
-  const size = { width: primary.width, height: primary.height };
-  const positions = expanded ? placeImageResultGrid(doc.nodes.filter((node) => !members.has(node.id)), primary, memberIds.length, size) : [];
-  const byId = new Map(memberIds.map((id, index) => [id, positions[index]]));
+export function setBoardImageResultsExpanded(
+  doc: BoardDoc, ownerId: string, expanded: boolean, placement?: ImageResultPlacement,
+): BoardDoc {
+  const owner = doc.nodes.find((node) => node.id === ownerId);
+  const group = owner?.type === "image" ? owner.imageResultGroup : undefined;
+  if (!group || (expanded && !placement) || (group.expanded === expanded && !placement)) return doc;
+  const slots = new Map(group.memberIds.map((id, index) => [id, placement?.slots[index + 1]]));
   return {
     ...doc,
     nodes: doc.nodes.map((node) => {
-      if (node.id === primaryId && node.type === "image") {
-        return { ...node, imageResultGroup: memberIds.length ? { memberIds, expanded } : undefined };
+      if (node.id === ownerId && node.type === "image") {
+        return { ...node, imageResultGroup: { ...group, expanded,
+          ...(placement && { layout: placement.layout, corner: placement.corner }) } };
       }
-      const position = byId.get(node.id);
-      return position ? { ...node, ...size, ...position } : node;
+      const slot = slots.get(node.id);
+      return slot ? { ...node, x: Math.round(slot.x), y: Math.round(slot.y) } : node;
     }),
   };
 }
 
-interface NodeRect {
+export function removeImageResultMembers(nodes: BoardNode[], deleted: Set<string>): BoardNode[] {
+  const groups = new Map<string, Pick<ImageBoardNode, "imageResultGroup" | "x" | "y" | "width" | "height">>();
+  for (const owner of nodes) {
+    if (owner.type !== "image" || !owner.imageResultGroup) continue;
+    const group = owner.imageResultGroup;
+    if (!deleted.has(owner.id) && !group.memberIds.some((id) => deleted.has(id))) continue;
+    const remaining = [owner.id, ...group.memberIds].filter((id) => !deleted.has(id));
+    const nextOwner = remaining[0];
+    if (!nextOwner) continue;
+    const primaryId = remaining.includes(group.primaryId ?? owner.id) ? group.primaryId : undefined;
+    groups.set(nextOwner, {
+      x: owner.x, y: owner.y, width: owner.width, height: owner.height,
+      imageResultGroup: remaining.length > 1 ? { ...group, primaryId, memberIds: remaining.slice(1) } : undefined,
+    });
+  }
+  return nodes.filter((node) => !deleted.has(node.id)).map((node) => {
+    const patch = groups.get(node.id);
+    return patch && node.type === "image" ? { ...node, ...patch } : node;
+  });
+}
+
+export interface NodeRect {
   x: number;
   y: number;
   width: number;
   height: number;
+}
+
+export type PhotoPose = { x: number; y: number; angle: number; scale: number };
+
+const PHOTO_LAYERS = [
+  { x: .135, y: -.10, angle: 8, scale: .95 },
+  { x: -.115, y: .10, angle: -7, scale: .94 },
+  { x: .125, y: .13, angle: 3, scale: .91 },
+] as const;
+
+export function imageResultPhotoStack(anchor: NodeRect, count: number) {
+  const poses = PHOTO_LAYERS.slice(0, count).map((pose) => ({ ...pose, x: anchor.width * pose.x, y: anchor.height * pose.y }));
+  const bounds = imageResultBounds([anchor, ...poses.map((pose) => {
+    const angle = pose.angle * Math.PI / 180;
+    const sine = Math.abs(Math.sin(angle));
+    const cosine = Math.abs(Math.cos(angle));
+    const width = (anchor.width * cosine + anchor.height * sine) * pose.scale;
+    const height = (anchor.width * sine + anchor.height * cosine) * pose.scale;
+    return { x: anchor.x + pose.x + (anchor.width - width) / 2, y: anchor.y + pose.y + (anchor.height - height) / 2, width, height };
+  })]);
+  return { poses, bounds };
 }
 
 function overlaps(a: NodeRect, b: NodeRect, gap = 24): boolean {
@@ -55,6 +94,51 @@ function overlaps(a: NodeRect, b: NodeRect, gap = 24): boolean {
     && a.x + a.width + gap > b.x
     && a.y < b.y + b.height + gap
     && a.y + a.height + gap > b.y;
+}
+
+export const IMAGE_RESULT_GAP = 14;
+export function imageResultHeaderHeight(width: number): number {
+  return width < 268 ? 50 : 34;
+}
+const CORNERS: Corner[] = ["se", "sw", "ne", "nw"];
+
+export function defaultImageResultLayout(count: number): ImageResultLayout {
+  return count > 2 ? "grid" : "row";
+}
+
+export function imageResultSlots(anchor: NodeRect, count: number, layout: ImageResultLayout, corner: Corner): NodeRect[] {
+  const columns = layout === "grid" ? Math.ceil(Math.sqrt(count)) : layout === "row" ? count : 1;
+  const horizontal = corner.endsWith("e") ? 1 : -1;
+  const vertical = corner.startsWith("s") ? 1 : -1;
+  return Array.from({ length: count }, (_, index) => ({
+    ...anchor,
+    x: anchor.x + horizontal * (index % columns) * (anchor.width + IMAGE_RESULT_GAP),
+    y: anchor.y + vertical * Math.floor(index / columns) * (anchor.height + IMAGE_RESULT_GAP),
+  }));
+}
+
+export function imageResultBounds(slots: NodeRect[]): NodeRect {
+  const x = Math.min(...slots.map((slot) => slot.x));
+  const y = Math.min(...slots.map((slot) => slot.y));
+  return { x, y,
+    width: Math.max(...slots.map((slot) => slot.x + slot.width)) - x,
+    height: Math.max(...slots.map((slot) => slot.y + slot.height)) - y };
+}
+
+export function findImageResultPlacement(
+  anchor: NodeRect, count: number, layout: ImageResultLayout, obstacles: NodeRect[], preferred?: Corner, startingBounds?: NodeRect,
+): ImageResultPlacement | undefined {
+  const corners = preferred ? [preferred, ...CORNERS.filter((corner) => corner !== preferred)] : CORNERS;
+  for (const corner of corners) {
+    const slots = imageResultSlots(anchor, count, layout, corner);
+    const bounds = imageResultBounds(slots);
+    // Check the whole footprint, including the area swept by sliding cards and the shared header.
+    const header = imageResultHeaderHeight(bounds.width);
+    const footprint = { ...bounds, width: Math.max(144, bounds.width), y: bounds.y - header, height: bounds.height + header };
+    const swept = startingBounds ? imageResultBounds([footprint, startingBounds]) : footprint;
+    if (!obstacles.some((node) => overlaps(swept, node, 6))) return { layout, corner, slots };
+  }
+  return undefined;
 }
 
 /**
@@ -70,6 +154,15 @@ export function placeResultNode(
   preferredX: number,
   preferredY: number,
 ): { x: number; y: number } {
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  const occupied = nodes.map((node): NodeRect => {
+    if (node.type !== "image" || !node.imageResultGroup || node.imageResultGroup.expanded) return node;
+    const ready = [node.id, ...node.imageResultGroup.memberIds].filter((id) => {
+      const item = byId.get(id);
+      return id !== (node.imageResultGroup?.primaryId ?? node.id) && item?.type === "image" && Boolean(item.assetId);
+    }).length;
+    return imageResultPhotoStack(node, ready).bounds;
+  });
   // 先试配置节点右侧；被占就往下找，一列排满再往右挪一列。
   // 这样结果通常还在原节点附近，又不会盖住下一行的文本 / 配置卡。
   for (let column = 0; column < 12; column += 1) {
@@ -77,10 +170,10 @@ export function placeResultNode(
     for (let row = 0; row < 40; row += 1) {
       const y = Math.round(preferredY + row * (size.height + 48));
       const candidate = { x, y, ...size };
-      if (!nodes.some((node) => overlaps(candidate, node))) return { x, y };
+      if (!occupied.some((node) => overlaps(candidate, node))) return { x, y };
     }
   }
-  const maxRight = nodes.length ? Math.max(...nodes.map((node) => node.x + node.width)) : 0;
+  const maxRight = occupied.length ? Math.max(...occupied.map((node) => node.x + node.width)) : 0;
   return { x: Math.round(maxRight + 160), y: Math.round(preferredY) };
 }
 

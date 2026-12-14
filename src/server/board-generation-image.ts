@@ -1,3 +1,4 @@
+import { supportsBanana3 } from "../shared/gemini-image.js";
 import { resolveBoardMentions } from "../shared/board-mentions.js";
 import crypto from "node:crypto";
 import type { AppDatabase, BoardRecord } from "./db.js";
@@ -6,6 +7,7 @@ import { AppError } from "./app-error.js";
 import type { TaskRunner } from "./tasks.js";
 import { buildCapabilityAliases, resolveAlias } from "./capabilities.js";
 import type { GenerationInput } from "../shared/types.js";
+import { supportsSeedreamOptions } from "../shared/seedream.js";
 import { boardView, requireBoard } from "./board-core.js";
 import { loadBoardImageReferences, now, placeImageResultGrid, placeResultNode, saveGeneratedBoard, submitBoardImages, type BoardGenerateOverrides, type BoardGenerateResult } from "./board-generation-shared.js";
 
@@ -40,6 +42,8 @@ export async function generateBoardImage(input: {
   const size = input.overrides?.size ?? config.size;
   const imageSize = input.overrides?.imageSize ?? config.imageSize;
   const quality = input.overrides?.quality ?? config.quality;
+  const complexity = input.overrides?.complexity === undefined ? config.complexity : input.overrides.complexity;
+  const seedreamOptions = supportsSeedreamOptions(channel.adapterType, resolution.model) ? input.overrides?.seedreamOptions ?? config.seedreamOptions : undefined;
   const negativePrompt = input.overrides?.negativePrompt ?? config.negativePrompt;
   const aspectRatio = input.overrides?.aspectRatio ?? config.aspectRatio;
   const seed = input.overrides?.seed ?? config.seed;
@@ -55,6 +59,9 @@ export async function generateBoardImage(input: {
     ...(size ? { size } : {}),
     ...(imageSize ? { imageSize } : {}),
     ...(quality ? { quality } : {}),
+    complexity,
+    bananaOptions: supportsBanana3(channel.adapterType, resolution.model) ? input.overrides?.bananaOptions ?? config.bananaOptions : undefined,
+    seedreamOptions,
     ...(negativePrompt ? { negativePrompt } : {}),
     ...(aspectRatio ? { aspectRatio } : {}),
     ...(seed === undefined ? {} : { seed }),

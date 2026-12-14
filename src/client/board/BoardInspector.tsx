@@ -1,7 +1,10 @@
+import { BananaOptionsFields } from "../ui/BananaOptionsFields";
+import { geminiSizes, GEMINI_IMAGE_RATIOS, supportsBanana3, bananaOptionsError } from "../../shared/gemini-image";
 /**
  * 选中节点下方的编辑面板。
  * 所有修改都走 useBoard 的 applyLocal，和画布拖拽共用同一套防抖保存 / 撤销。
  */
+import { SelectField, SelectMenu } from "../ui/SelectMenu";
 import { LoadingIndicator } from "../ui/LoadingIndicator";
 import { useCallback, useRef, useState } from "react";
 import {
@@ -16,8 +19,11 @@ import { TTS_DEFAULT_VOICE, TTS_VOICES } from "../../shared/tts";
 import {
   VIDEO_CAPABILITIES, VIDEO_DEFAULTS, VIDEO_MODE_LABELS, videoModeLabel, type VideoAdapter,
 } from "../../shared/video-capabilities";
-import { OPENAI_SIZE_PRESETS } from "../../shared/image-sizes";
-import { SEEDREAM_ADAPTER, SEEDREAM_DEFAULT_SIZE, SEEDREAM_DEFAULT_WATERMARK, SEEDREAM_RATIOS, SEEDREAM_SIZES, SEEDREAM_SIZE_HINT } from "../../shared/seedream";
+import { OPENAI_SIZE_GROUPS, OPENAI_SIZE_PRESETS } from "../../shared/image-sizes";
+import { SEEDREAM_ADAPTER, SEEDREAM_DEFAULT_SIZE, SEEDREAM_DEFAULT_WATERMARK, SEEDREAM_RATIOS, SEEDREAM_SIZES, SEEDREAM_SIZE_HINT, seedreamOptionsError, supportsSeedreamOptions } from "../../shared/seedream";
+import { supportsGptImageComplexity, type ImageComplexity } from "../../shared/gpt-image-parameters";
+import { SeedreamOptionsFields } from "../ui/SeedreamOptionsFields";
+import { ParameterFields } from "../ui/ParameterPanel";
 import { CHANNEL_FIELD_SUPPORT, unsupportedLabels } from "../../shared/channel-fields";
 import { IMAGE_OUTPUT_FORMATS, type ImageOutputFormat } from "../../shared/image-formats";
 import { imageReferenceCountError, imageReferenceLimit } from "../../shared/image-reference-limits";
@@ -48,11 +54,16 @@ function timeoutPatch(value: string): { timeoutSeconds?: number } {
   return { timeoutSeconds: Math.min(BOARD_TIMEOUT.maxSeconds, Math.max(BOARD_TIMEOUT.minSeconds, seconds)) };
 }
 
-const GEMINI_SIZES = ["1K", "2K", "4K"] as const;
 const IMAGE_RATIOS = ["16:9", "9:16", "4:3", "3:4", "1:1", "21:9"] as const;
 const QUALITIES = [
   { value: "", label: "自动" }, { value: "low", label: "低" },
   { value: "medium", label: "中" }, { value: "high", label: "高" },
+];
+const EXTENDED_QUALITIES = [...QUALITIES, { value: "xhigh", label: "极高" }, { value: "max", label: "最高" }];
+const GPT_SIZE_OPTIONS = [
+  { value: "", label: "自动" },
+  ...OPENAI_SIZE_GROUPS.flatMap(group => group.sizes.map(value => ({ value, label: value.replace("x", " × "), group: group.label }))),
+  { value: "custom", label: "自定义", group: "其他" },
 ];
 const VIDEO_MODE_OPTIONS = [
   { value: "", label: "自动（按连线角色）" },
@@ -105,6 +116,7 @@ export function BoardInspector({
 }) {
   const [section, setSection] = useState<"assets" | "references" | "style" | "parameters" | "video-mode" | "node" | null>(null);
   const [expanded, setExpanded] = useState(false);
+  const [customSizeNodeId, setCustomSizeNodeId] = useState<string>();
   const assetTriggerRef = useRef<HTMLButtonElement>(null);
   const referenceTriggerRef = useRef<HTMLButtonElement>(null);
   const referenceAnchor = useRef<HTMLButtonElement>(null);
@@ -170,15 +182,26 @@ export function BoardInspector({
     ...aliasList.map((item) => ({
       value: item.alias,
       model: item.model,
-      channelName: item.channelName,
+      channelName: aliasList.some(candidate => candidate.channelId !== item.channelId && candidate.channelName === item.channelName && candidate.model === item.model)
+        ? `${item.channelId.slice(0, 6)} · ${item.channelName}`
+        : item.channelName,
     })),
   ];
   const generateBlocked = isGenerator && !isText && !aliasList.length;
   const effectivePrompt = isGenerator ? composeConfigPrompt(view.doc, node) : "";
   const isImage = mode === "image";
+  const imageModel = effectiveAliasInfo?.model ?? "";
+  const banana = supportsBanana3(effectiveAliasInfo?.adapterType, imageModel);
+  const bananaOptions = banana && (node.type === "config" || node.type === "image") ? node.bananaOptions : undefined;
+  const supportsComplexity = supportsGptImageComplexity(effectiveAliasInfo?.adapterType, imageModel);
+  const seedreamOptions = isGenerator && (node.type === "config" || node.type === "image") && supportsSeedreamOptions(effectiveAliasInfo?.adapterType, imageModel)
+    ? node.seedreamOptions ?? {} : undefined;
+  const splitLayers = seedreamOptions?.layerDecomposition;
   const imageReferencePolicy = imageReferenceLimit(effectiveAliasInfo?.adapterType, effectiveAliasInfo?.model);
   const imageReferenceError = isImage && effectiveAliasInfo
-    ? imageReferenceCountError(effectiveAliasInfo.adapterType, effectiveAliasInfo.model, upstreamImages.length) : undefined;
+    ? imageReferenceCountError(effectiveAliasInfo.adapterType, imageModel, upstreamImages.length)
+      ?? bananaOptionsError(bananaOptions, upstreamImages.length)
+      ?? seedreamOptionsError(imageModel, seedreamOptions, upstreamImages.length) : undefined;
   const imageCount = node.type === "image" || (node.type === "config" && isImage) ? node.count ?? 1 : 1;
   const imageBatchIds = node.type === "config" ? node.imageBatchResultIds : undefined;
   const runningBatchTasks = imageBatchIds ? view.doc.nodes.flatMap((item) =>
@@ -226,7 +249,7 @@ export function BoardInspector({
     const label = boardMentionLabel(link.node);
     if (!label || !asset || warning) return [];
     const kind = link.node.type === "image" ? "图片" : link.node.type === "video" ? "视频" : "音频";
-    return [{ label, kind, previewUrl: kind === "图片" ? api.assetUrl(asset.thumbUrl ?? asset.url) : api.assetUrl(asset.url) }];
+    return [{ label, kind, previewUrl: kind === "图片" ? api.assetThumbnail(asset) ?? undefined : api.assetUrl(asset.url) }];
   });
   const promptPlaceholder = (isGenerator && !node.prompt?.trim() && effectivePrompt
     ? isConfig ? "补充生成要求。留空时使用上游文本。" : effectivePrompt
@@ -235,12 +258,16 @@ export function BoardInspector({
     : isText ? "描述要生成的文本，例如一段旁白或分镜对白。"
       : isVideo ? "描述视频里的动作、镜头和画面变化…" : "描述要生成的内容，或连接上游文本作为提示词");
   const imageFields = CHANNEL_FIELD_SUPPORT[effectiveAliasInfo?.adapterType as AdapterType];
+  const imageSizeValue = isGenerator ? node.size ?? "" : "";
+  const selectedSize = imageSizeValue.trim().toLowerCase().replace(/\s/g, "").replace("×", "x");
+  const customImageSize = customSizeNodeId === node.id || Boolean(selectedSize && selectedSize !== "auto" && !OPENAI_SIZE_PRESETS.includes(selectedSize));
   const isSeedream = isImage && effectiveAliasInfo?.adapterType === SEEDREAM_ADAPTER;
-  const seedreamCustom = isGenerator && isSeedream && Boolean(node.size) && !SEEDREAM_SIZES.some(value => value === node.size);
-  const supportsImageRatio = Boolean(imageFields?.aspectRatio);
+  const seedreamCustom = isGenerator && isSeedream && !splitLayers && Boolean(node.size) && node.size !== "auto" && !SEEDREAM_SIZES.some(value => value === node.size);
+  const supportsImageRatio = Boolean(imageFields?.aspectRatio) && !splitLayers;
   const imageRatio = isGenerator && supportsImageRatio ? (node.aspectRatio ?? node.ratio ?? "") : "";
-  const ratios: readonly string[] = isSeedream ? SEEDREAM_RATIOS : imageRatio && !IMAGE_RATIOS.some((ratio) => ratio === imageRatio)
-    ? [...IMAGE_RATIOS, imageRatio] : IMAGE_RATIOS;
+  const imageRatios = sizeMode === "gemini" ? GEMINI_IMAGE_RATIOS : IMAGE_RATIOS;
+  const ratios: readonly string[] = isSeedream ? SEEDREAM_RATIOS : imageRatio && !imageRatios.some((ratio) => ratio === imageRatio)
+    ? [...imageRatios, imageRatio] : imageRatios;
   const referenceIds = new Set(upstreamLinks.map(({ node: source }) => source.id));
   const videoAdapter = effectiveAliasInfo?.adapterType;
   const videoModel = effectiveAliasInfo?.model ?? "";
@@ -281,6 +308,8 @@ export function BoardInspector({
       size: undefined,
       imageSize: undefined,
       quality: undefined,
+      complexity: undefined,
+      bananaOptions: undefined, seedreamOptions: undefined,
       videoMode: undefined,
       durationSeconds: undefined,
       resolution: undefined,
@@ -547,7 +576,7 @@ export function BoardInspector({
             </BoardComposerPopover>}
             {section === "parameters" && <BoardComposerPopover anchor={parameterTriggerRef.current} label="生成参数" onClose={closeSection}>
               <div className="board-inspector-more-body">
-                {isImage && <fieldset className="board-parameter-group">
+                {isImage && !splitLayers && <fieldset className="board-parameter-group">
                   <legend>生成张数</legend>
                   <div className="board-parameter-choices">
                     {Array.from({ length: BOARD_LIMITS.maxCount }, (_, index) => index + 1).map((count) => (
@@ -585,10 +614,10 @@ export function BoardInspector({
                   {isAudio ? (
                     <label className="board-field">
                       <span>音频类型</span>
-                      <select
+                      <SelectField ariaLabel="音频类型"
                         value={audioKind}
-                        onChange={(event) => {
-                          const nextKind = event.target.value as BoardAudioKind;
+                        onChange={selected => {
+                          const nextKind = selected as BoardAudioKind;
                           onUpdateNode(node.id, {
                             audioKind: nextKind,
                             model: undefined,
@@ -601,7 +630,7 @@ export function BoardInspector({
                       >
                         <option value="speech">配音 / 朗读</option>
                         <option value="music">音乐</option>
-                      </select>
+                      </SelectField>
                     </label>
                   ) : null}
 
@@ -617,12 +646,12 @@ export function BoardInspector({
                         <>
                           <label className="board-field">
                             <span>音色</span>
-                            <select
+                            <SelectField ariaLabel="音色"
                               value={node.voice ?? TTS_DEFAULT_VOICE}
-                              onChange={(event) => onUpdateNode(node.id, { voice: event.target.value } as Partial<BoardNode>)}
+                              onChange={selected => onUpdateNode(node.id, { voice: selected } as Partial<BoardNode>)}
                             >
                               {TTS_VOICES.map((voice) => <option key={voice} value={voice}>{voice}</option>)}
-                            </select>
+                            </SelectField>
                           </label>
                           <label className="board-field">
                             <span>语气 / 风格（可选）</span>
@@ -700,12 +729,12 @@ export function BoardInspector({
                         </label>
                         <label className="board-field">
                           <span>分辨率</span>
-                          <select
+                          <SelectField ariaLabel="分辨率"
                             value={node.resolution ?? videoDefaults.resolution}
-                            onChange={(event) => onUpdateNode(node.id, { resolution: event.target.value } as Partial<BoardNode>)}
+                            onChange={selected => onUpdateNode(node.id, { resolution: selected } as Partial<BoardNode>)}
                           >
                             {videoResolutions.map((value) => <option key={value} value={value}>{value}</option>)}
-                          </select>
+                          </SelectField>
                         </label>
                       </div>
                       {videoCapability?.nativeAudio ? <p className="board-inspector-hint">输出包含模型原生音频</p> : null}
@@ -760,13 +789,13 @@ export function BoardInspector({
                           </label> : null}
                           <label className="board-field">
                             <span>画幅比例（可选）</span>
-                            <select
+                            <SelectField ariaLabel="画幅比例（可选）"
                               // 只存 aspectRatio：万相 / Seedance 的 ratio 由适配器按渠道自动转，
                               // 界面不再需要记住「这个渠道用哪个字段名」
                               value={shownRatio ?? ""}
                               disabled={ratioFollowsFrame}
-                              onChange={(event) => {
-                                const value = event.target.value || undefined;
+                              onChange={selected => {
+                                const value = selected || undefined;
                                 onUpdateNode(node.id, { aspectRatio: value, ratio: undefined } as Partial<BoardNode>);
                               }}
                             >
@@ -774,7 +803,7 @@ export function BoardInspector({
                               {(videoCapability?.aspectRatios ?? []).filter((value) => (!ratioFollowsFrame || value === "adaptive") && (!needsConcreteRatio || value !== "adaptive")).map((value) => (
                                 <option key={value} value={value}>{value === "adaptive" ? "自适应" : value}</option>
                               ))}
-                            </select>
+                            </SelectField>
                           </label>
                           <label className="board-field">
                             <span>超时（秒）</span>
@@ -841,7 +870,7 @@ export function BoardInspector({
                         <fieldset className="board-parameter-group">
                           <legend>清晰度</legend>
                           <div className="board-parameter-choices">
-                            {(["", ...GEMINI_SIZES] as const).map((value) => (
+                            {(["", ...geminiSizes(banana, bananaOptions)] as const).map((value) => (
                               <button key={value} type="button" aria-pressed={(node.imageSize ?? "") === value}
                                 onClick={() => onUpdateNode(node.id, { imageSize: value || undefined, size: undefined })}>
                                 {value || "自动"}
@@ -850,39 +879,51 @@ export function BoardInspector({
                           </div>
                         </fieldset>
                       )}
+                      {banana && (node.type === "image" || node.type === "config") && <BananaOptionsFields value={bananaOptions}
+                        onChange={next => onUpdateNode(node.id, { bananaOptions: next,
+                          ...(next.layers === "svg" && node.imageSize !== "1K" ? { imageSize: "2K" as const } : {}) })} />}
                       {isSeedream ? <fieldset className="board-parameter-group">
                         <legend>清晰度</legend>
                         <div className="board-parameter-choices">
-                          {SEEDREAM_SIZES.map(value => <button key={value} type="button" aria-pressed={(node.size || SEEDREAM_DEFAULT_SIZE) === value}
-                            onClick={() => onUpdateNode(node.id, { size: value, imageSize: undefined })}>{value}</button>)}
+                          {(splitLayers ? ["auto", ...SEEDREAM_SIZES] : SEEDREAM_SIZES).map(value => <button key={value} type="button" aria-pressed={(node.size || (splitLayers ? "auto" : SEEDREAM_DEFAULT_SIZE)) === value}
+                            onClick={() => onUpdateNode(node.id, { size: value, imageSize: undefined })}>{value === "auto" ? "自动" : value}</button>)}
                         </div>
-                        <label className="board-field"><span>自定义宽×高</span>
+                        {!splitLayers ? <label className="board-field"><span>自定义宽×高</span>
                           <input value={seedreamCustom ? node.size : ""} placeholder="例如 1536x1024" title={SEEDREAM_SIZE_HINT}
                             onChange={event => onUpdateNode(node.id, { size: event.target.value || undefined, imageSize: undefined })} />
-                        </label>
-                      </fieldset> : imageFields?.size && (
-                        <label className="board-field">
-                          <span>输出尺寸</span>
-                          <input list="board-image-sizes" value={node.size ?? ""} placeholder="自动，或输入宽 × 高"
-                            onChange={(event) => onUpdateNode(node.id, { size: event.target.value || undefined, imageSize: undefined })} />
-                          <datalist id="board-image-sizes">
-                            {OPENAI_SIZE_PRESETS.map((value) => <option key={value} value={value} />)}
-                          </datalist>
-                        </label>
-                      )}
+                        </label> : null}
+                      </fieldset> : imageFields?.size && <div className="board-field">
+                        <span>输出尺寸</span>
+                        <SelectMenu ariaLabel="输出尺寸" className="param-select" options={GPT_SIZE_OPTIONS}
+                          value={customImageSize ? "custom" : selectedSize === "auto" ? "" : selectedSize} onChange={value => {
+                            setCustomSizeNodeId(value === "custom" ? node.id : undefined);
+                            if (value !== "custom") onUpdateNode(node.id, { size: value || undefined, imageSize: undefined });
+                          }} />
+                        {customImageSize ? <input aria-label="自定义输出尺寸" value={imageSizeValue} placeholder="宽 × 高，例如 1536 × 1024"
+                          onChange={event => onUpdateNode(node.id, { size: event.target.value || undefined, imageSize: undefined })}
+                          onBlur={event => {
+                            const size = event.target.value.trim().replace(/\s/g, "").replace(/[X×]/g, "x");
+                            if (size !== imageSizeValue) onUpdateNode(node.id, { size: size || undefined, imageSize: undefined });
+                          }} /> : null}
+                      </div>}
                       {imageFields?.quality && (
                         <fieldset className="board-parameter-group">
                           <legend>质量</legend>
                           <div className="board-parameter-choices">
-                            {QUALITIES.map(({ value, label }) => (
+                            {(supportsComplexity ? EXTENDED_QUALITIES : QUALITIES).map(({ value, label }) => (
                               <button key={value} type="button" aria-pressed={(node.quality === "auto" ? "" : node.quality ?? "") === value}
-                                onClick={() => onUpdateNode(node.id, { quality: value || undefined })}>
+                                onClick={() => onUpdateNode(node.id, { quality: value || (supportsComplexity ? "auto" : undefined) })}>
                                 {label}
                               </button>
                             ))}
                           </div>
                         </fieldset>
                       )}
+                      {supportsComplexity && (node.type === "image" || node.type === "config") ? <label className="board-field"><span>复杂度</span>
+                        <SelectField ariaLabel="复杂度" value={node.complexity ?? ""} onChange={selected => onUpdateNode(node.id, { complexity: (selected || null) as ImageComplexity | null })}>
+                          {QUALITIES.map(({ value, label }) => <option value={value} key={value}>{label}</option>)}
+                        </SelectField>
+                      </label> : null}
                       {supportsImageRatio && !seedreamCustom && (
                         <fieldset className="board-parameter-group">
                           <legend>比例</legend>
@@ -938,11 +979,13 @@ export function BoardInspector({
                             placeholder="不希望出现的元素，例如：文字、水印、多余手指"
                             onChange={(event) => onUpdateNode(node.id, { negativePrompt: event.target.value || undefined } as Partial<BoardNode>)}
                           />
-                        </label> : <label className="board-switch">
-                          <input type="checkbox" checked={node.watermark ?? SEEDREAM_DEFAULT_WATERMARK}
-                            onChange={event => onUpdateNode(node.id, { watermark: event.target.checked })} />AI 生成水印
-                        </label>}
+                        </label> : null}
                         <div className="board-inspector-grid">
+                          {isSeedream ? <SeedreamOptionsFields model={imageModel} value={seedreamOptions}
+                            onChange={next => onUpdateNode(node.id, { seedreamOptions: next, ...(next.layerDecomposition && !splitLayers ? { size: "auto", count: 1 } : {}) })}
+                            watermark={node.watermark ?? SEEDREAM_DEFAULT_WATERMARK} onWatermarkChange={watermark => onUpdateNode(node.id, { watermark })}
+                            disabled={node.status === "loading"} /> : null}
+                          {splitLayers ? <p className="board-inspector-hint">画布节点显示底图，全部图层可从生成记录查看。</p> : null}
                           {!isSeedream ? <>
                           {supportsImageRatio && <label className="board-field">
                             <span>自定义比例</span>
@@ -963,61 +1006,65 @@ export function BoardInspector({
                           </label>
                           <label className="board-field">
                             <span>风格</span>
-                            <select
+                            <SelectField ariaLabel="风格"
                               value={node.style ?? ""}
-                              onChange={(event) => onUpdateNode(node.id, {
-                                style: event.target.value ? event.target.value as "auto" | "vivid" | "natural" : undefined,
+                              onChange={selected => onUpdateNode(node.id, {
+                                style: selected ? selected as "auto" | "vivid" | "natural" : undefined,
                               } as Partial<BoardNode>)}
                             >
                               <option value="">自动</option>
                               <option value="vivid">vivid</option>
                               <option value="natural">natural</option>
                               <option value="auto">auto</option>
-                            </select>
+                            </SelectField>
                           </label>
                           <label className="board-field">
                             <span>背景</span>
-                            <select
+                            <SelectField ariaLabel="背景"
                               value={node.background ?? ""}
-                              onChange={(event) => onUpdateNode(node.id, {
-                                background: event.target.value ? event.target.value as "auto" | "opaque" | "transparent" : undefined,
+                              onChange={selected => onUpdateNode(node.id, {
+                                background: selected ? selected as "auto" | "opaque" | "transparent" : undefined,
                               } as Partial<BoardNode>)}
                             >
                               <option value="">自动</option>
                               <option value="transparent">透明</option>
                               <option value="opaque">不透明</option>
                               <option value="auto">auto</option>
-                            </select>
+                            </SelectField>
                           </label>
                           <label className="board-field">
                             <span>输出格式</span>
-                            <select
+                            <SelectField ariaLabel="输出格式"
                               value={node.outputFormat ?? ""}
-                              onChange={(event) => onUpdateNode(node.id, {
-                                outputFormat: event.target.value ? event.target.value as ImageOutputFormat : undefined,
+                              onChange={selected => onUpdateNode(node.id, {
+                                outputFormat: selected ? selected as ImageOutputFormat : undefined,
                               } as Partial<BoardNode>)}
                             >
                               <option value="">自动</option>
                               {IMAGE_OUTPUT_FORMATS.map(format => (
                                 <option key={format} value={format}>{format === "jpeg" ? "JPEG" : format.toUpperCase()}</option>
                               ))}
-                            </select>
+                            </SelectField>
                           </label>
                           <label className="board-field">
                             <span>审核级别</span>
-                            <select
+                            <SelectField ariaLabel="审核级别"
                               value={node.moderation ?? ""}
-                              onChange={(event) => onUpdateNode(node.id, {
-                                moderation: event.target.value ? event.target.value as "auto" | "low" : undefined,
+                              onChange={selected => onUpdateNode(node.id, {
+                                moderation: selected ? selected as "auto" | "low" : undefined,
                               } as Partial<BoardNode>)}
                             >
                               <option value="">自动</option>
                               <option value="low">low</option>
                               <option value="auto">auto</option>
-                            </select>
+                            </SelectField>
                           </label>
                           </> : null}
-                          <label className="board-field">
+                          {isSeedream ? <div className="parameter-panel"><ParameterFields fields={[{
+                            kind: "number", label: "超时（秒）", value: node.timeoutSeconds, min: BOARD_TIMEOUT.minSeconds, max: BOARD_TIMEOUT.maxSeconds,
+                            placeholder: `默认 ${BOARD_TIMEOUT.defaults.image}`,
+                            onChange: value => onUpdateNode(node.id, timeoutPatch(value === undefined ? "" : String(value))),
+                          }]} /></div> : <label className="board-field">
                             <span>超时（秒）</span>
                             <input
                               type="number"
@@ -1027,7 +1074,7 @@ export function BoardInspector({
                               placeholder={`默认 ${BOARD_TIMEOUT.defaults.image}`}
                               onChange={(event) => onUpdateNode(node.id, timeoutPatch(event.target.value) as Partial<BoardNode>)}
                             />
-                          </label>
+                          </label>}
                         </div>
                         {!isSeedream ? <p className="board-inspector-hint">不同渠道支持度不同：不支持的高级参数会被适配器忽略。</p> : null}
                       </details>
@@ -1114,12 +1161,15 @@ export function BoardInspector({
                   menuPlacement="up"
                   onChange={(value) => {
                     const alias = aliasList.find((item) => item.alias === value);
+                    setCustomSizeNodeId(undefined);
                     onUpdateNode(node.id, {
                       model: value || undefined,
                       channelId: alias?.channelId,
                       size: undefined,
                       imageSize: undefined,
                       quality: undefined,
+                      complexity: undefined,
+                      bananaOptions: undefined, seedreamOptions: undefined,
                       videoMode: undefined,
                       durationSeconds: undefined,
                       resolution: undefined,

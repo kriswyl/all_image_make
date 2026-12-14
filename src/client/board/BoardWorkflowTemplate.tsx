@@ -1,3 +1,4 @@
+import { SelectField } from "../ui/SelectMenu";
 import { useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { LayoutTemplate, X } from "lucide-react";
@@ -36,9 +37,9 @@ export function BoardTemplateSaveDialog({ title, nodes, onSave, onClose }: {
     <div className="modal-body"><label>模板名称<input autoFocus value={name} maxLength={80} onChange={(event) => setName(event.target.value)} /></label>
       <p className="board-command-empty">指定可替换输入和结果节点。生成参数、连线和分组会随模板保存。</p>
       {nodes.map((node) => <label key={node.id} className="board-template-slot"><span>{node.title || node.ref}</span>
-        <select value={slots[node.id] ?? ""} onChange={(event) => setSlots((value) => ({ ...value, [node.id]: event.target.value as "input" | "output" | "" }))}>
+        <SelectField ariaLabel="节点参数用途" value={slots[node.id] ?? ""} onChange={selected => setSlots((value) => ({ ...value, [node.id]: selected as "input" | "output" | "" }))}>
           <option value="">普通节点</option>{node.type !== "config" ? <option value="input">可替换输入</option> : null}<option value="output">结果输出</option>
-        </select></label>)}
+        </SelectField></label>)}
       {error ? <p className="board-command-error" role="alert">{error}</p> : null}
     </div>
     <footer className="modal-footer"><button type="button" className="secondary-button" disabled={busy} onClick={onClose}>取消</button>
@@ -67,10 +68,10 @@ export function BoardTemplateInputDialog({ template, assets, onImport, onClose }
       {inputs.map((node, index) => <label key={node.id}><span>{node.title || node.ref}</span>
         {node.type === "text" ? <textarea autoFocus={index === 0} value={values[node.id]?.text ?? node.text} maxLength={20000}
           onChange={(event) => setValues((state) => ({ ...state, [node.id]: { text: event.target.value } }))} />
-          : <select value={values[node.id]?.assetId ?? ""} onChange={(event) => setValues((state) => ({ ...state, [node.id]: { assetId: event.target.value || undefined } }))}>
+          : <SelectField ariaLabel="选取素材" value={values[node.id]?.assetId ?? ""} onChange={selected => setValues((state) => ({ ...state, [node.id]: { assetId: selected || undefined } }))}>
             <option value="">导入后在节点选择素材</option>
             {assets.filter((asset) => asset.mimeType.startsWith(`${node.type}/`)).map((asset) => <option key={asset.id} value={asset.id}>{asset.title || asset.fileName}</option>)}
-          </select>}
+          </SelectField>}
       </label>)}
       {outputs.length ? <p className="board-command-empty">结果节点 · {outputs.map((node) => node.title || node.ref).join("、")}</p> : null}
       {error ? <p className="board-command-error" role="alert">{error}</p> : null}

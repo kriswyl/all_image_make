@@ -13,7 +13,9 @@ import {
   type BoardGroup, type BoardNode, type BoardNodeType, type BoardView, type BoardViewport, type BoardVideoMode,
 } from "../../shared/board";
 import { applyStyleSuffix, stripStyleSuffix } from "../../shared/style-presets";
-import { promoteBoardImageResult, setBoardImageResultsExpanded } from "../../shared/board-image-results";
+import {
+  promoteBoardImageResult, removeImageResultMembers, setBoardImageResultsExpanded, type ImageResultPlacement,
+} from "../../shared/board-image-results";
 import type { Asset, Task } from "../../shared/types";
 
 type Toast = (kind: "success" | "error", message: string) => void;
@@ -104,7 +106,7 @@ export interface UseBoardResult {
   updateNode: (nodeId: string, patch: Partial<BoardNode>) => void;
   updateNodeSilently: (nodeId: string, patch: Partial<BoardNode>) => void;
   choosePrimaryImage: (primaryId: string, memberId: string) => void;
-  setImageResultsExpanded: (primaryId: string, expanded: boolean) => BoardDoc | undefined;
+  setImageResultsExpanded: (ownerId: string, expanded: boolean, placement?: ImageResultPlacement) => BoardDoc | undefined;
   /** 套用/清除风格模板；不传 nodeIds 就是整块画布。一次改完，不逐节点触发保存 */
   applyStyle: (style: { id: string; prompt: string } | null, nodeIds?: string[]) => void;
   removeNodes: (nodeIds: string[]) => void;
@@ -272,12 +274,7 @@ export function useBoard(
     if (!ids.size) return;
     applyLocal((doc) => ({
       ...doc,
-      nodes: syncImageBatchStatus(doc.nodes.filter((node) => !ids.has(node.id)).map((node) => {
-        if (node.type !== "image" || !node.imageResultGroup) return node;
-        const memberIds = node.imageResultGroup.memberIds.filter((id) => !ids.has(id));
-        if (memberIds.length === node.imageResultGroup.memberIds.length) return node;
-        return { ...node, imageResultGroup: memberIds.length ? { ...node.imageResultGroup, memberIds } : undefined };
-      })),
+      nodes: syncImageBatchStatus(removeImageResultMembers(doc.nodes, ids)),
       edges: doc.edges.filter((edge) => !ids.has(edge.source) && !ids.has(edge.target)),
       // 分组只剩空壳时一起删掉，避免留下指向已删节点的分组
       groups: boardGroups(doc)
@@ -287,19 +284,19 @@ export function useBoard(
     setSelection(selectionRef.current.filter((id) => !ids.has(id)));
   }, [applyLocal, setSelection]);
 
-  const choosePrimaryImage = useCallback((primaryId: string, memberId: string) => {
+  const choosePrimaryImage = useCallback((ownerId: string, imageId: string) => {
     const current = viewRef.current?.doc;
     if (!current) return;
-    const next = promoteBoardImageResult(current, primaryId, memberId);
+    const next = promoteBoardImageResult(current, ownerId, imageId);
     if (next === current) return;
     applyLocal(() => next, "image:primary", true);
-    setSelection([primaryId]);
+    setSelection([imageId]);
   }, [applyLocal, setSelection]);
 
-  const setImageResultsExpanded = useCallback((primaryId: string, expanded: boolean) => {
+  const setImageResultsExpanded = useCallback((ownerId: string, expanded: boolean, placement?: ImageResultPlacement) => {
     const current = viewRef.current?.doc;
     if (!current) return undefined;
-    const next = setBoardImageResultsExpanded(current, primaryId, expanded);
+    const next = setBoardImageResultsExpanded(current, ownerId, expanded, placement);
     if (next !== current) applyLocal(() => next, expanded ? "image:expand" : "image:collapse");
     return next;
   }, [applyLocal]);

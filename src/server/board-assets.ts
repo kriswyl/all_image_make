@@ -8,6 +8,7 @@ import { AppError, extensionForMime, matchesImageSignature, type ReferenceImageU
 import { writeThumbnail } from "./vision.js";
 import { boardView, requireBoard } from "./board-core.js";
 import { mediaUploadExtension } from "./task-media.js";
+import { displayFileName } from "./security.js";
 
 const IMAGE_MIME = ["image/png", "image/jpeg", "image/webp"] as const;
 const MAX_IMAGE_BYTES = MAX_REFERENCE_IMAGE_BYTES;
@@ -31,17 +32,25 @@ export function addAssetsToBoard(
   db: AppDatabase,
   boardId: string,
   items: BoardBridgeItem[],
+  options: { projectSource?: boolean } = {},
 ): {
   board: BoardView;
   added: Array<{ assetId: string; nodeRef: string }>;
   skipped: number;
 } {
   const board = requireBoard(db, boardId);
+  const projectId = db.projects.conversationProjectId(board.threadId);
+  if (options.projectSource) {
+    if (!projectId || !db.projects.hasAssets(projectId, items.map(item => item.assetId))) {
+      throw new AppError("PROJECT_ASSET_INVALID", "所选素材已不属于当前项目，请刷新后重试", 403);
+    }
+  }
   const existingAssetIds = new Set(
     board.doc.nodes
       .filter((node): node is ImageBoardNode | VideoBoardNode | AudioBoardNode => (node.type === "image" || node.type === "video" || node.type === "audio") && Boolean(node.assetId))
       .map((node) => node.assetId!),
   );
+  if (options.projectSource) existingAssetIds.clear();
   const room = BOARD_LIMITS.maxNodes - board.doc.nodes.length;
   const accepted: Array<{ asset: AssetRow; title: string; prompt?: string }> = [];
   let skipped = 0;
@@ -50,10 +59,20 @@ export function addAssetsToBoard(
     if (existingAssetIds.has(item.assetId)) { skipped += 1; continue; }
     const asset = db.getAsset(item.assetId);
     if (!asset || !/^(image|video|audio)\//.test(asset.mimeType)) { skipped += 1; continue; }
+    // 旧跨模式入口也不能把项目私有素材或项目内未发送的附件带到别处。
+    if (!options.projectSource) {
+      const task = db.getTaskRow(asset.taskId);
+      if (task?.libraryScope === "conversation" && task.ownerConversationId) {
+        const ownerProject = db.projects.conversationProjectId(task.ownerConversationId);
+        if ((projectId || ownerProject) && (!projectId || !db.projects.hasAssets(projectId, [asset.id]))) {
+          throw new AppError("PROJECT_ASSET_INVALID", "不能插入其他项目或未发送的私有素材", 403);
+        }
+      }
+    }
     existingAssetIds.add(item.assetId);
     accepted.push({
       asset,
-      title: (item.title?.trim() || asset.fileName.replace(/\.[^.]+$/, "") || "图片").slice(0, 80),
+      title: (item.title?.trim() || (options.projectSource ? asset.title : undefined) || asset.fileName.replace(/\.[^.]+$/, "") || "图片").slice(0, 80),
       ...(item.prompt?.trim() ? { prompt: item.prompt.trim() } : {}),
     });
   }
@@ -145,7 +164,7 @@ export async function storeBoardUpload(
   boardId: string,
   file: { buffer: Buffer; mimetype: string; originalname: string; duration?: number | null },
 ): Promise<Asset> {
-  requireBoard(db, boardId);
+  const board = requireBoard(db, boardId);
   const extension = boardUploadExtension(file.buffer, file.mimetype);
   if (!extension) throw new AppError("BOARD_ASSET_INVALID", "文件格式不匹配或不受支持：图片支持 PNG / JPEG / WebP（20 MB 内），视频支持 MP4 / WebM，音频支持 MP3 / WAV / M4A / WebM（100 MB 内）", 400);
 
@@ -156,13 +175,16 @@ export async function storeBoardUpload(
   await fs.promises.writeFile(path.join(baseDir, fileName), file.buffer);
   const sha256 = crypto.createHash("sha256").update(file.buffer).digest("hex");
   const thumbPath = file.mimetype.startsWith("image/") ? await writeThumbnail(db, assetId, file.buffer) : "";
+  const projectId = db.projects.conversationProjectId(board.threadId);
   db.createTask({
     id: taskId, channelId: "", model: "", prompt: "无限画布上传",
-    input: {}, origin: "upload", libraryScope: "public", status: "succeeded",
+    input: {}, origin: "upload", libraryScope: projectId ? "conversation" : "public",
+    ...(projectId ? { ownerConversationId: board.threadId } : {}), status: "succeeded",
   });
   db.insertAsset({
     id: assetId, taskId, fileName, mimeType: file.mimetype, byteSize: file.buffer.length,
     relativePath: fileName, baseDir, sha256, thumbPath, duration: file.duration,
+    ...(projectId ? { title: displayFileName(file.originalname) } : {}),
   });
   // 文档保存前先挂一条临时链接，保存时会按节点重建
   db.insertBoardAssetLink(boardId, assetId, `pending:${assetId}`);
@@ -234,15 +256,20 @@ export function listBoardAssets(db: AppDatabase, boardId: string): Asset[] {
   return db.listBoardAssets(boardId);
 }
 
-/** 允许把公共素材绑定到已有节点；临时链接在文档保存后由节点索引替换。 */
+/** 绑定已有素材；临时链接在文档保存后由节点索引替换。 */
 export function linkBoardAsset(db: AppDatabase, boardId: string, assetId: string): Asset {
-  requireBoard(db, boardId);
+  const board = requireBoard(db, boardId);
   const asset = db.getAsset(assetId);
   if (!asset) throw new AppError("BOARD_ASSET_NOT_FOUND", "素材不存在", 404);
   const linked = db.findBoardAssetRefs(assetId).some((ref) => ref.boardId === boardId);
   const task = db.getTaskRow(asset.taskId);
   const publicAsset = task?.libraryScope === "public" || (task?.libraryScope === "legacy" && db.listLibraryTaskViews().some((item) => item.id === asset.taskId));
-  if (!linked && !publicAsset) throw new AppError("BOARD_ASSET_INVALID", "只能选择公共素材或当前画布素材", 403);
+  if (!linked && !publicAsset) {
+    const projectId = db.projects.conversationProjectId(board.threadId);
+    if (!projectId || !db.projects.hasAssets(projectId, [assetId])) {
+      throw new AppError("BOARD_ASSET_INVALID", "只能选择当前画布、所属项目或公共素材", 403);
+    }
+  }
   db.insertBoardAssetLink(boardId, assetId, `pending:${assetId}`);
   return db.assetView(asset);
 }

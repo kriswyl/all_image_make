@@ -8,11 +8,13 @@ import { ContextSummaryControl } from "../chat/ContextSummaryControl";
  *
  * 面板可拖动、缩放、收起；位置和尺寸存进 boards.ui_state_json。
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Bot, Check, ChevronDown, Send, Square } from "lucide-react";
 import { api } from "../api";
 import { buildRows } from "../chat/rows";
 import { AssistantBubble, StreamingBubble, SystemNote, UserBubble } from "../chat/MessageBubble";
+import { ThinkingPanel } from "../chat/ThinkingPanel";
+import { useThinkingPresentation } from "../chat/useThinkingPresentation";
 import { ModelPicker, type ModelOption } from "../chat/ModelPicker";
 import { ToolCard, type TaskProgress } from "../chat/ToolCard";
 import { ConfirmCard } from "../chat/ConfirmCard";
@@ -96,7 +98,9 @@ export function BoardAgentPanel({
   const [status, setStatus] = useState<ConversationStatus>("idle");
   const [draft, setDraft] = useState("");
   const [compressing, setCompressing] = useState(false);
-  const [reasoning, setReasoning] = useState("");
+  const { live: thinking, byMessage: completedThinking, append: appendThinking, clear: clearThinking,
+    finish: finishThinking, conclude: concludeThinking } = useThinkingPresentation();
+  const reasoning = thinking?.text ?? "";
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<Record<string, TaskProgress>>({});
   const [batchProgress, setBatchProgress] = useState("");
@@ -210,14 +214,17 @@ export function BoardAgentPanel({
         case "context_summary":
           setView((current) => current ? { ...current, contextSummary: { text: event.text, throughSeq: event.throughSeq } } : current);
           break;
-        case "reasoning": setReasoning((current) => current + event.text); break;
-        case "token": setDraft((current) => current + event.text); break;
-        case "reset": setReasoning(""); setDraft(""); break;
+        case "reasoning": appendThinking(event.text); break;
+        case "token": finishThinking(); setDraft((current) => current + event.text); break;
+        case "reset": clearThinking(); setDraft(""); break;
         case "status": setStatus(event.status); break;
         case "message":
+          if (event.message.conversationId === threadId && event.message.role === "assistant") {
+            finishThinking(event.message.id);
+            setDraft("");
+          }
           setView((current) => {
             if (!current || current.id !== event.message.conversationId) return current;
-            if (event.message.role === "assistant") { setReasoning(""); setDraft(""); }
             if (collapsedRef.current) setUnread(true);
             return { ...current, messages: upsert(current.messages, event.message) };
           });
@@ -239,7 +246,7 @@ export function BoardAgentPanel({
         case "done":
           setBatchProgress("");
           setStatus(event.status);
-          setReasoning("");
+          concludeThinking();
           setDraft("");
           void load();
           break;
@@ -250,7 +257,7 @@ export function BoardAgentPanel({
       onEvent,
       onOpen: () => { void load(); },
     });
-  }, [load, onBoardDelta, threadId]);
+  }, [load, onBoardDelta, threadId, appendThinking, clearThinking, finishThinking, concludeThinking]);
 
   const rows = useMemo(() => (view ? buildRows(view.messages) : []), [view]);
   const hasStream = Boolean(reasoning || draft);
@@ -272,6 +279,7 @@ export function BoardAgentPanel({
     try {
       // 先把画布上没保存的改动写掉，Agent 读到的才是用户眼前的样子
       await onBeforeSend();
+      clearThinking();
       await api.sendMessage(threadId, value);
       setDraft("");
       setStatus("running");
@@ -280,7 +288,7 @@ export function BoardAgentPanel({
     } finally {
       setBusy(false);
     }
-  }, [composerLocked, onBeforeSend, threadId]);
+  }, [composerLocked, onBeforeSend, threadId, clearThinking]);
 
   const stop = useCallback(async () => {
     try {
@@ -532,9 +540,13 @@ export function BoardAgentPanel({
         {rows.map((row) => {
           if (row.kind === "user") return <UserBubble key={row.message.id} message={row.message} />;
           if (row.kind === "note") return <SystemNote key={row.message.id} message={row.message} />;
+          const completed = completedThinking.get(row.message.id);
+          const withThinking = (bubble: ReactNode) => completed
+            ? <Fragment key={row.message.id}><ThinkingPanel thinking={completed} />{bubble}</Fragment>
+            : bubble;
           if (row.kind === "assistant") {
             const options = row.message.id === lastAnswerableId ? readAskOptions(row.message) : [];
-            return (
+            return withThinking(
               <AssistantBubble
                 key={row.message.id}
                 message={row.message}
@@ -545,7 +557,7 @@ export function BoardAgentPanel({
             );
           }
           if (row.kind === "confirm") {
-            return (
+            return withThinking(
               <ConfirmCard
                 key={row.message.id}
                 message={row.message}
@@ -557,7 +569,7 @@ export function BoardAgentPanel({
             );
           }
           const taskId = row.result?.taskId ?? null;
-          return (
+          return withThinking(
             <ToolCard
               key={row.message.id}
               message={row.message}
@@ -571,7 +583,7 @@ export function BoardAgentPanel({
           );
         })}
 
-        {hasStream ? <StreamingBubble reasoning={reasoning} content={draft} /> : null}
+        {hasStream ? <StreamingBubble thinking={thinking} content={draft} /> : null}
         {batchProgress ? <div className="chat-note"><LoadingIndicator variant="dots" size={24} />{batchProgress}</div> : null}
       </div>
 

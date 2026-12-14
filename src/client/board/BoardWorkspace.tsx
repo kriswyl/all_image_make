@@ -9,18 +9,20 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useWorkspaceActive } from "../WorkspaceSurface";
 import {
-  Activity, Clapperboard, Image as ImageIcon, Menu, Plus, Redo2, Search, Trash2, Undo2,
+  Activity, Clapperboard, FolderInput, Image as ImageIcon, Menu, Plus, Redo2, Search, Trash2, Undo2,
 } from "lucide-react";
 import { api, isTauriRuntime } from "../api";
 import { confirmGeneration } from "../generation-confirm";
 import { AssetLightbox } from "../chat/AssetLightbox";
+import { ProjectDialog } from "../chat/ProjectDialog";
+import type { LocalProjectWithBoards } from "../../shared/projects";
 import { extractVideoLastFrame } from "../chat/video-frame";
 import { BoardNodeVersions } from "./BoardNodeVersions";
 import { DiagnosticDialog } from "../dialogs/DiagnosticDialog";
 import {
   BOARD_LIMITS, createBoardExport, type BoardAgentUiState, type BoardDelta, type BoardNode, type BoardSummary, type ConfigBoardNode,
 } from "../../shared/board";
-import type { Asset, Task } from "../../shared/types";
+import type { Asset, Channel, Task } from "../../shared/types";
 import { referenceVideoDurationRange } from "../../shared/video-modes";
 import { BoardAgentPanel } from "./BoardAgentPanel";
 import { BoardCanvas } from "./BoardCanvas";
@@ -72,7 +74,7 @@ function readMediaDuration(url: string, kind: "audio" | "video"): Promise<number
 }
 
 function BoardSidebar({
-  host, boards, activeId, loading, filter, onSelect, onCreate, onDelete,
+  host, boards, activeId, loading, filter, onSelect, onCreate, onDelete, onMove,
 }: {
   host: HTMLElement | null;
   boards: BoardSummary[];
@@ -82,6 +84,7 @@ function BoardSidebar({
   onSelect: (id: string) => void;
   onCreate: () => void;
   onDelete: (id: string) => void;
+  onMove?: (id: string) => void;
 }) {
   if (!host) return null;
   return createPortal(
@@ -107,6 +110,10 @@ function BoardSidebar({
               <span className="sidebar-conv-title">{item.title}</span>
               <span className="board-sidebar-meta">{item.nodeCount} 节点</span>
             </button>
+            {onMove ? <button type="button" className="icon-button compact sidebar-board-project"
+              aria-label={`移动画布到项目 ${item.title}`} data-tooltip="移动到项目" onClick={() => onMove(item.id)}>
+              <FolderInput size={13} />
+            </button> : null}
             <button
               type="button"
               className="icon-button compact danger sidebar-conv-del"
@@ -128,10 +135,14 @@ function BoardSidebar({
 }
 
 export function BoardWorkspace({
-  sidebarHost, onOpenMenu, onBoardSelected, sidebarOpen, sidebarFilter = "", onToast,
+  channels,
+  sidebarHost, onOpenMenu, onBoardSelected, sidebarOpen, sidebarFilter = "", onToast, requestedBoardId, onBoardRequestHandled,
 }: {
+  channels?: readonly Channel[];
   sidebarHost: HTMLElement | null;
   onBoardSelected: () => void;
+  requestedBoardId?: string | null;
+  onBoardRequestHandled?: (id: string) => void;
   sidebarOpen: boolean;
   sidebarFilter?: string;
   /** 顶栏「菜单」：展开侧边栏，让用户选对话 / 其他工作区 */
@@ -139,7 +150,12 @@ export function BoardWorkspace({
   onToast: (kind: "success" | "error", message: string) => void;
 }) {
   const workspaceActive = useWorkspaceActive();
+  const modelToast = useRef(onToast);
+  modelToast.current = onToast;
   const [boards, setBoards] = useState<BoardSummary[]>([]);
+  const [moveBoard, setMoveBoard] = useState<{ id: string; projectId?: string; projects: LocalProjectWithBoards[] } | null>(null);
+  const movingBoardRequest = useRef(0);
+  const explicitBoardSelection = useRef(false);
   const [boardsLoading, setBoardsLoading] = useState(true);
   // 先不拿 localStorage 里的 id 发请求：那个 id 可能已经被删了。
   // 等 boards 列表回来、确认它还在，再设成当前板。
@@ -193,23 +209,26 @@ export function BoardWorkspace({
   const isCurrentBoard = useCallback((id: string) =>
     selectedBoardRef.current === id && activeViewRef.current?.id === id, []);
 
+  const boardListRequest = useRef(0);
   const refreshBoards = useCallback(async () => {
+    const request = ++boardListRequest.current;
     setBoardsLoading(true);
     try {
       const next = await api.boards();
-      setBoards(next);
+      if (request === boardListRequest.current) setBoards(next);
       return next;
     } catch (error) {
       onToast("error", error instanceof Error ? error.message : "无限画布列表加载失败");
       return [];
     } finally {
-      setBoardsLoading(false);
+      if (request === boardListRequest.current) setBoardsLoading(false);
     }
   }, [onToast]);
 
-  const createBoard = useCallback(async (closeAfter = false) => {
+  const createBoard = useCallback(async (closeAfter = false, initializing = false) => {
     try {
       const created = await api.createBoard({ title: "未命名无限画布" });
+      if (initializing && explicitBoardSelection.current) return;
       setCurrentId(created.id);
       writeCurrentBoard(created.id);
       await refreshBoards();
@@ -218,6 +237,23 @@ export function BoardWorkspace({
       onToast("error", error instanceof Error ? error.message : "新建无限画布失败");
     }
   }, [onToast, refreshBoards, onBoardSelected]);
+
+  async function openMoveBoard(id: string) {
+    const requestId = ++movingBoardRequest.current;
+    try {
+      const projects = await api.projects();
+      if (movingBoardRequest.current !== requestId) return;
+      const projectId = projects.find(project => project.boards.some(board => board.id === id))?.id;
+      setMoveBoard({ id, projectId, projects });
+    } catch (error) { onToast("error", error instanceof Error ? error.message : "读取项目失败"); }
+  }
+
+  useEffect(() => {
+    if (workspaceActive) return;
+    movingBoardRequest.current += 1;
+    setMoveBoard(null);
+    setPreview(null);
+  }, [workspaceActive]);
 
   const removeBoard = useCallback(async (id: string) => {
     const target = boards.find((item) => item.id === id);
@@ -243,10 +279,12 @@ export function BoardWorkspace({
   useEffect(() => {
     if (initializedRef.current) return;
     initializedRef.current = true;
+    if (requestedBoardId) return;
     void (async () => {
       const list = await refreshBoards();
+      if (explicitBoardSelection.current) return;
       if (!list.length) {
-        await createBoard();
+        await createBoard(false, true);
         return;
       }
       const saved = readCurrentBoard();
@@ -259,12 +297,22 @@ export function BoardWorkspace({
   }, []);
 
   useEffect(() => {
+    if (!workspaceActive || !requestedBoardId) return;
+    explicitBoardSelection.current = true;
+    setCurrentId(requestedBoardId);
+    writeCurrentBoard(requestedBoardId);
+    onBoardRequestHandled?.(requestedBoardId);
+    void refreshBoards();
+  }, [workspaceActive, requestedBoardId, onBoardRequestHandled, refreshBoards]);
+
+  useEffect(() => {
     if (currentId) writeCurrentBoard(currentId);
   }, [currentId]);
 
   // 检查器的模型 / 尺寸列表：能力清单只包含启用渠道，和生成时解析的是同一份
   useEffect(() => {
     let cancelled = false;
+    if (!workspaceActive) return;
     void Promise.all([api.capabilities(), api.settings()]).then(([capabilities, settings]) => {
       if (cancelled) return;
       const map = (kind: "image" | "video" | "audio") => capabilities.aliases
@@ -285,9 +333,11 @@ export function BoardWorkspace({
       setDefaultVideoAlias(settings.defaultVideoAlias ?? "");
       setDefaultSpeechAlias(settings.defaultSpeechAlias ?? "");
       setDefaultMusicAlias(settings.defaultMusicAlias ?? "");
-    }).catch(() => undefined);
+    }).catch(() => {
+      if (!cancelled) modelToast.current("error", "无法刷新画布模型列表，请检查本地服务");
+    });
     return () => { cancelled = true; };
-  }, []);
+  }, [channels, workspaceActive]);
 
   useEffect(() => {
     if (!currentId) {
@@ -566,6 +616,8 @@ export function BoardWorkspace({
       ...(hasReferenceVideo ? ["参考视频将上传到渠道图床，上传后可通过公网访问。"] : []),
       ...(hasReferenceImage ? ["支持图床的渠道可能将体积较大的参考图上传至渠道素材服务。"] : []),
       ...(count > 1 ? [`将提交 ${count} 次独立生图请求`] : []),
+      ...((target.type === "config" || target.type === "image") && kind === "image" && target.seedreamOptions?.layerDecomposition
+        ? ["底图和各图层按实际返回张数计费。"] : []),
     ].join("\n") || undefined;
     if (!confirmGeneration({ kind: `${label}生成`, model, detail })) return;
     const inPlace = target.type !== "config";
@@ -745,7 +797,19 @@ export function BoardWorkspace({
         onSelect={(id) => { setCurrentId(id); onBoardSelected(); }}
         onCreate={() => void createBoard(true)}
         onDelete={(id) => void removeBoard(id)}
+        onMove={id => void openMoveBoard(id)}
       />
+      {workspaceActive && moveBoard ? <ProjectDialog title="移动画布到项目" onClose={() => setMoveBoard(null)} move={{
+        currentProjectId: moveBoard.projectId,
+        projects: moveBoard.projects,
+        onMove: async projectId => {
+          if (isCurrentBoard(moveBoard.id) && !await board.ensureSaved()) throw new Error("请等待画布保存后再移动");
+          await api.moveProjectItem("board", moveBoard.id, projectId);
+          if (isCurrentBoard(moveBoard.id)) await board.reload();
+          const target = moveBoard.projects.find(project => project.id === projectId);
+          onToast("success", target ? `已移到「${target.name}」` : "画布已移出项目");
+        },
+      }} /> : null}
 
       <header className="board-topbar">
         <button type="button" className="board-back" data-sidebar-toggle onClick={onOpenMenu} aria-expanded={sidebarOpen} title={sidebarOpen ? "关闭工作区菜单" : "打开工作区菜单"} aria-label={sidebarOpen ? "关闭工作区菜单" : "打开工作区菜单"}>
@@ -790,7 +854,7 @@ export function BoardWorkspace({
               setAssetType("all");
               setAssetDrawerOpen((open) => !open);
             }}
-            title="查看这块无限画布用到的素材"
+            title={board.view?.projectId ? "浏览当前项目素材" : "查看这块无限画布用到的素材"}
             aria-label="素材"
           >
             <ImageIcon size={12} /><span>素材{boardAssets.length ? ` ${boardAssets.length}` : ""}</span>
@@ -1002,6 +1066,7 @@ export function BoardWorkspace({
         const current = board.view?.doc.nodes.find((item) => item.id === versionNodeId);
         if (!current || current.type === "text" || current.type === "config" || current.status === "loading") throw new Error("节点不存在或正在生成");
         if (!await board.ensureSaved()) throw new Error("画布尚未保存，请稍后重试");
+        if (!isCurrentBoard(currentId)) return;
         await api.linkBoardAsset(currentId, asset.id);
         if (!isCurrentBoard(currentId)) return;
         setAssets((items) => new Map(items).set(asset.id, asset));
@@ -1009,7 +1074,7 @@ export function BoardWorkspace({
         onToast("success", "已切换节点素材；提示词和参数保持当前设置");
       }} /> : null}
       {workspaceActive && diagnosticTask ? createPortal(<DiagnosticDialog task={diagnosticTask} onClose={() => setDiagnosticTask(null)} />, document.body) : null}
-      {workspaceActive && assetDrawerOpen ? <BoardMaterialDialog board={board} currentId={currentId} isCurrentBoard={isCurrentBoard} boardAssets={boardAssets} assetSearch={assetSearch} setAssetSearch={setAssetSearch} assetType={assetType} setAssetType={setAssetType} setAssets={setAssets} targetNodeId={assetTargetId}
+      {workspaceActive && assetDrawerOpen ? <BoardMaterialDialog key={`material:${currentId}`} board={board} currentId={currentId} isCurrentBoard={isCurrentBoard} boardAssets={boardAssets} assetSearch={assetSearch} setAssetSearch={setAssetSearch} assetType={assetType} setAssetType={setAssetType} setAssets={setAssets} targetNodeId={assetTargetId}
         onUseReferenceImage={referenceTargetId ? async (asset) => {
           if (!currentId || !asset.mimeType.startsWith("image/")) return false;
           const readTarget = () => {
@@ -1035,7 +1100,7 @@ export function BoardWorkspace({
         } : undefined}
         onPreview={setPreview} previewOpen={Boolean(preview)} onClose={() => { setAssetDrawerOpen(false); setAssetTargetId(null); setReferenceTargetId(null); }} onToast={onToast} /> : null}
 
-      {preview ? (
+      {workspaceActive && preview ? (
         <AssetLightbox
           assetId={preview.id}
           asset={preview}

@@ -1,4 +1,7 @@
+import { supportsBanana3 } from "../shared/gemini-image.js";
+import { videoUsesGenericImages } from "../shared/video-modes.js";
 import { resolveBoardMentions } from "../shared/board-mentions.js";
+import { supportsSeedreamOptions } from "../shared/seedream.js";
 import crypto from "node:crypto";
 import type { AppDatabase, BoardRecord } from "./db.js";
 import { allocateNodeRef, BOARD_LIMITS, composeConfigPrompt, directInputLinks, resolveBoardTimeoutMs, type BoardDoc, type BoardNode, type BoardAudioKind, type AudioBoardNode, type ImageBoardNode, type VideoBoardNode } from "../shared/board.js";
@@ -69,6 +72,8 @@ export async function generateBoardMediaNode(input: {
     const size = overrides.size ?? node.size;
     const imageSize = overrides.imageSize ?? node.imageSize;
     const quality = overrides.quality ?? node.quality;
+    const complexity = overrides.complexity === undefined ? node.complexity : overrides.complexity;
+    const seedreamOptions = supportsSeedreamOptions(channel.adapterType, resolution.model) ? overrides.seedreamOptions ?? node.seedreamOptions : undefined;
     const negativePrompt = overrides.negativePrompt ?? node.negativePrompt;
     const aspectRatio = overrides.aspectRatio ?? node.aspectRatio;
     const seed = overrides.seed ?? node.seed;
@@ -84,6 +89,9 @@ export async function generateBoardMediaNode(input: {
       ...(size ? { size } : {}),
       ...(imageSize ? { imageSize } : {}),
       ...(quality ? { quality } : {}),
+      complexity,
+      bananaOptions: supportsBanana3(channel.adapterType, resolution.model) ? overrides.bananaOptions ?? node.bananaOptions : undefined,
+      seedreamOptions,
       ...(negativePrompt ? { negativePrompt } : {}),
       ...(aspectRatio ? { aspectRatio } : {}),
       ...(seed === undefined ? {} : { seed }),
@@ -107,6 +115,9 @@ export async function generateBoardMediaNode(input: {
       ...(size ? { size } : {}),
       ...(imageSize ? { imageSize } : {}),
       ...(quality ? { quality } : {}),
+      complexity,
+      bananaOptions: supportsBanana3(channel.adapterType, resolution.model) ? overrides.bananaOptions ?? node.bananaOptions : undefined,
+      seedreamOptions,
       ...(negativePrompt ? { negativePrompt } : {}),
       ...(aspectRatio ? { aspectRatio } : {}),
       ...(seed === undefined ? {} : { seed }),
@@ -176,7 +187,7 @@ export async function generateBoardMediaNode(input: {
         if (!encoded) throw new AppError("BOARD_ASSET_INVALID", `节点「${item.node.title || item.node.ref}」的图片读取失败`, 400);
         prepared.push(encoded);
       }
-      if (channel.adapterType === "grok-video") {
+      if (videoUsesGenericImages(channel.adapterType)) {
         for (const item of prepared) uploads.push(item);
       } else {
         const media = prepared.map((item, index) => ({

@@ -126,6 +126,17 @@ it("导航、折叠与窄窗口调整共用同一个聊天页面和侧栏挂载�
     expect(chat.hidden).toBe(false);
     await act(async () => rail("展开侧边栏").click());
     const resizer = panel().querySelector('[role="separator"]')!;
+    const appShell = panel().closest<HTMLElement>(".app-shell")!;
+    expect(panel().parentElement?.classList.contains("context-sidebar-layer")).toBe(true);
+    await act(async () => { resizer.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, clientX: 300 })); });
+    expect(appShell.hasAttribute("data-sidebar-resizing")).toBe(true);
+    await act(async () => { window.dispatchEvent(new MouseEvent("pointermove", { clientX: 320 })); });
+    expect(appShell.style.getPropertyValue("--sidebar-width")).toBe("280px");
+    await act(async () => {
+      window.dispatchEvent(new MouseEvent("pointermove", { clientX: 300 }));
+      window.dispatchEvent(new MouseEvent("pointercancel"));
+    });
+    expect(appShell.hasAttribute("data-sidebar-resizing")).toBe(false);
     await act(async () => resizer.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true })));
     expect(container.querySelector<HTMLElement>(".app-shell")!.style.getPropertyValue("--sidebar-width")).toBe("272px");
     await act(async () => {

@@ -1,3 +1,4 @@
+import { SelectField } from "../ui/SelectMenu";
 import { useState } from "react";
 import { createPortal } from "react-dom";
 import { AudioLines, FileText, Image as ImageIcon, Video, X } from "lucide-react";
@@ -27,6 +28,7 @@ export function BoardVideoReferences({ entries, onPreview, onLocate, onRemove, o
   const [hovered, setHovered] = useState<{ edgeId: string; anchor: HTMLElement } | null>(null);
   const current = entries.find(({ link }) => link.edge.id === opened?.edgeId);
   const hoverEntry = entries.find(({ link }) => link.edge.id === hovered?.edgeId);
+  const hoverThumbnail = hoverEntry?.asset && api.assetThumbnail(hoverEntry.asset);
   const previewStyle = useAnchoredPanelStyle(Boolean(hoverEntry?.asset && !opened), hovered?.anchor ?? null, 208, 172);
   const remove = (link: BoardInputLink) => {
     setOpened(null);
@@ -39,6 +41,7 @@ export function BoardVideoReferences({ entries, onPreview, onLocate, onRemove, o
       const name = node.title && node.title !== "文本" && node.title !== "图片"
         ? node.title : node.type === "text" ? node.text.trim() || "空文本" : asset?.title || asset?.fileName || node.ref;
       const mention = boardMentionLabel(node);
+      const thumbnail = asset && api.assetThumbnail(asset);
       return <div key={edge.id} className="board-reference-tile"
         onPointerEnter={(event) => { if (event.pointerType !== "touch") setHovered({ edgeId: edge.id, anchor: event.currentTarget }); }}
         onPointerLeave={() => setHovered(null)}>
@@ -52,8 +55,8 @@ export function BoardVideoReferences({ entries, onPreview, onLocate, onRemove, o
           setHovered(null);
           onLocate(node.id);
         }}>
-        {node.type === "image" && asset
-          ? <img src={api.assetUrl(asset.thumbUrl ?? asset.url)} alt="" />
+        {node.type === "image" && thumbnail
+          ? <img src={thumbnail} alt="" />
           : node.type === "video" && asset
             ? <video src={`${api.assetUrl(asset.url)}#t=0.1`} preload="metadata" muted playsInline aria-hidden="true" />
             : <Icon size={16} />}
@@ -66,7 +69,7 @@ export function BoardVideoReferences({ entries, onPreview, onLocate, onRemove, o
     {hoverEntry?.asset && previewStyle && !opened && createPortal(
       <div className="board-reference-hover" aria-hidden="true" style={previewStyle}>
         {hoverEntry.link.node.type === "image"
-          ? <img src={api.assetUrl(hoverEntry.asset.url)} alt="" />
+          ? hoverThumbnail ? <img src={hoverThumbnail} alt="" /> : <ImageIcon size={30} />
           : hoverEntry.link.node.type === "video"
             ? <video src={`${api.assetUrl(hoverEntry.asset.url)}#t=0.1`} preload="metadata" muted playsInline />
             : <AudioLines size={30} />}
@@ -80,9 +83,9 @@ export function BoardVideoReferences({ entries, onPreview, onLocate, onRemove, o
           {current.link.node.type === "text" && <p className="board-video-reference-text">{current.link.node.text}</p>}
           {current.link.node.type === "image" && onChangeRole && (
             <label className="board-field"><span>用作</span>
-              <select value={current.link.edge.role ?? ""} onChange={(event) => onChangeRole(current.link.edge.id, (event.target.value || undefined) as BoardEdgeRole | undefined)}>
+              <SelectField ariaLabel="用作" value={current.link.edge.role ?? ""} onChange={selected => onChangeRole(current.link.edge.id, (selected || undefined) as BoardEdgeRole | undefined)}>
                 <option value="">自动</option><option value="first-frame">首帧</option><option value="last-frame">尾帧</option><option value="reference">参考图</option>
-              </select>
+              </SelectField>
             </label>
           )}
           <div className="board-inspector-actions">

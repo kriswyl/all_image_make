@@ -7,6 +7,8 @@
  * 这里只定义协议，不执行；执行在 `src/server/board.ts`，工具在 `agent-tools.ts`。
  */
 import { z } from "zod";
+import { IMAGE_COMPLEXITIES } from "./gpt-image-parameters.js";
+import { seedreamOptionsSchema } from "./seedream.js";
 import { BOARD_AUDIO_KINDS, BOARD_LIMITS, BOARD_TIMEOUT, BOARD_VIDEO_MODES } from "./board.js";
 import { IMAGE_SIZE_VALUES } from "./types.js";
 
@@ -23,6 +25,8 @@ const generationPatchShape = {
   size: z.string().max(60).optional(),
   imageSize: z.enum(IMAGE_SIZE_VALUES).optional(),
   quality: z.string().max(40).optional(),
+  complexity: z.enum(IMAGE_COMPLEXITIES).nullable().optional(),
+  seedreamOptions: seedreamOptionsSchema.optional(),
   negativePrompt: z.string().max(2_000).optional(),
   aspectRatio: z.string().max(20).optional(),
   /** 万相 / Seedance 认的是 `ratio`，可灵和 Grok 认 `aspectRatio` */
@@ -161,6 +165,8 @@ export const boardGenerateSchema = z.object({
     size: z.string().max(60).optional(),
     imageSize: z.enum(IMAGE_SIZE_VALUES).optional(),
     quality: z.string().max(40).optional(),
+    complexity: z.enum(IMAGE_COMPLEXITIES).nullable().optional(),
+    seedreamOptions: seedreamOptionsSchema.optional(),
     count: z.number().int().min(1).max(BOARD_LIMITS.maxCount).optional(),
     videoMode: z.enum(BOARD_VIDEO_MODES).optional(),
     durationSeconds: z.number().int().min(1).max(30).optional(),

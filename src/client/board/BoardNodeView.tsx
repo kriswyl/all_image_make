@@ -7,7 +7,7 @@
 import { LoadingIndicator } from "../ui/LoadingIndicator";
 import { useEffect, useRef, useState } from "react";
 import {
-  AlertCircle, AudioLines, Download, FolderOpen, Image as ImageIcon, Maximize2, Minimize2, Pencil, Play,
+  AlertCircle, AudioLines, Download, FolderOpen, Image as ImageIcon, Maximize2, Pencil, Play, Star,
   SlidersHorizontal, Trash2, Upload, Video, X,
 } from "lucide-react";
 import type {
@@ -31,8 +31,15 @@ export interface BoardNodeViewProps {
   editing: boolean;
   configConnections?: ConfigNodeConnections;
   configModel?: BoardConfigModelSummary;
-  imageResults?: { count: number; expanded: boolean; onToggle: () => void };
-  primaryChoice?: { enabled: boolean; onChoose: () => void };
+  imageGroup?: {
+    expanded: boolean;
+    primary: boolean;
+    title: string;
+    showResolution: boolean;
+    promote?: () => void;
+    open?: { count: number; linked: number; onClick: () => void; onDoubleClick: () => void };
+  };
+  imageDisplay?: "hidden" | "offscreen" | "thumbnail" | "preview";
   onImageLoad?: (assetId: string, width: number, height: number) => void;
   onStartEdit: () => void;
   onCommitText: (text: string) => void;
@@ -46,10 +53,6 @@ export interface BoardNodeViewProps {
   onDelete: (nodeId: string) => void;
   onCompareVersions: (nodeId: string) => void;
   onExtractFrame: (nodeId: string) => void;
-}
-
-function assetSrc(asset: Asset, thumb = true): string {
-  return api.assetUrl(asset.thumbUrl && thumb ? asset.thumbUrl : asset.url);
 }
 
 function StatusBadge({ status }: { status: string }) {
@@ -124,11 +127,11 @@ function TextNodeView({ node, editing, onStartEdit, onCommitText, onCancelEdit }
   );
 }
 
-function ImageNodeView({ node, asset, imageResults, primaryChoice, onImageLoad, onPreview, onSelect, onPickImage, onUploadMediaIntoNode, onRemoveAsset, onDelete }: {
+function ImageNodeView({ node, asset, imageGroup, imageDisplay = "thumbnail", onImageLoad, onPreview, onSelect, onPickImage, onUploadMediaIntoNode, onRemoveAsset, onDelete }: {
   node: ImageBoardNode;
   asset: Asset | null;
-  imageResults?: BoardNodeViewProps["imageResults"];
-  primaryChoice?: BoardNodeViewProps["primaryChoice"];
+  imageGroup?: BoardNodeViewProps["imageGroup"];
+  imageDisplay?: BoardNodeViewProps["imageDisplay"];
   onImageLoad?: BoardNodeViewProps["onImageLoad"];
   onPreview: (asset: Asset) => void;
   onSelect: () => void;
@@ -137,20 +140,46 @@ function ImageNodeView({ node, asset, imageResults, primaryChoice, onImageLoad, 
   onRemoveAsset: (nodeId: string) => void;
   onDelete: (nodeId: string) => void;
 }) {
+  const visible = imageDisplay === "thumbnail" || imageDisplay === "preview";
+  const svg = asset?.mimeType === "image/svg+xml";
+  const thumbnail = asset && imageDisplay !== "hidden" && (!svg || visible) ? api.assetThumbnail(asset) : null;
+  const preview = imageDisplay === "preview" && !svg && asset?.previewUrl ? api.assetUrl(asset.previewUrl) : null;
+  const [failed, setFailed] = useState<string | null>(null);
+  const src = preview && failed !== preview ? preview : thumbnail;
+  const missingSize = !node.naturalWidth || !node.naturalHeight;
+  const assetId = asset?.id;
+  // Decoded thumbnails and previews never represent the original pixel dimensions.
+  useEffect(() => {
+    if (!visible || !missingSize || !assetId || !onImageLoad || svg) return;
+    const controller = new AbortController();
+    void api.assetDimensions(assetId, controller.signal).then(({ width, height }) => {
+      if (!controller.signal.aborted) onImageLoad(assetId, width, height);
+    }).catch(() => { /* Keep the existing node bounds when metadata is unavailable. */ });
+    return () => controller.abort();
+  }, [visible, missingSize, assetId, onImageLoad, svg]);
   return (
     <>
       <div className="board-media-body board-image-preview">
         <button
           type="button"
           className={`board-image-body ${asset ? "has-asset" : ""}`}
-          aria-label={asset ? "选中图片节点，双击预览" : "选中图片节点"}
+          aria-label={imageGroup?.open ? "选中图片节点，双击展开图片结果" : asset ? "选中图片节点，双击预览" : "选中图片节点"}
+          title={imageGroup?.open ? "双击展开图片结果" : undefined}
           onClick={onSelect}
-          onDoubleClick={() => { if (asset) onPreview(asset); }}
+          onDoubleClick={(event) => {
+            event.stopPropagation();
+            if (imageGroup?.open) imageGroup.open.onDoubleClick();
+            else if (asset) onPreview(asset);
+          }}
           onPointerDown={(event) => event.stopPropagation()}
         >
-          {asset ? (
-            <img key={asset.id} src={assetSrc(asset, false)} alt="" loading="lazy" decoding="async" draggable={false}
-              onLoad={({ currentTarget }) => onImageLoad?.(asset.id, currentTarget.naturalWidth, currentTarget.naturalHeight)} />
+          {asset && src ? (
+            <img key={src} src={src} alt="" loading="lazy" decoding="async" draggable={false}
+              onError={({ currentTarget }) => {
+                if (src === preview) setFailed(src);
+                else currentTarget.hidden = true;
+              }}
+              onLoad={svg && missingSize ? ({ currentTarget }) => onImageLoad?.(asset.id, currentTarget.naturalWidth, currentTarget.naturalHeight) : undefined} />
           ) : (
             <span className="board-image-empty">
               <ImageIcon size={30} />
@@ -162,22 +191,29 @@ function ImageNodeView({ node, asset, imageResults, primaryChoice, onImageLoad, 
           <button type="button" onClick={() => { onSelect(); onUploadMediaIntoNode(node.id); }}><Upload size={13} />上传</button>
           <button type="button" onClick={() => { onSelect(); onPickImage(node.id); }}><FolderOpen size={13} />资源库</button>
         </div>}
-        {(imageResults || primaryChoice) && <div className="board-image-result-actions" onPointerDown={(event) => event.stopPropagation()}>
-          {asset && (imageResults?.expanded || primaryChoice) && (
-            <button type="button" aria-label="下载图片" title="下载图片" onClick={() => void api.downloadAsset(asset).catch(() => onPreview(asset))}>
-              <Download size={14} />
-            </button>
-          )}
-          {imageResults && <button type="button" aria-expanded={imageResults.expanded}
-            aria-label={imageResults.expanded ? "收起图片结果" : `展开 ${imageResults.count} 张图片`}
-            onClick={imageResults.onToggle}>
-            {imageResults.expanded ? <><Minimize2 size={14} />收起</> : <><Maximize2 size={14} />{imageResults.count} 张</>}
-          </button>}
-          {primaryChoice && <button type="button" disabled={!primaryChoice.enabled} onClick={primaryChoice.onChoose}>设为主图</button>}
+        {imageGroup?.open && <button type="button" className="board-image-stack-toggle" aria-expanded={false}
+          aria-label={`展开 ${imageGroup.open.count} 张图片${imageGroup.open.linked ? "并查看独立连线" : ""}`}
+          title={imageGroup.open.linked ? "展开图片结果，查看独立连线" : "展开图片结果"}
+          onPointerDown={(event) => event.stopPropagation()} onClick={imageGroup.open.onClick}>
+          {imageGroup.open.count} 张 <Maximize2 size={12} />
+        </button>}
+        {imageGroup?.expanded && <div className="board-image-card-labels">
+          {imageGroup.primary && <span>主图</span>}
+          {imageGroup.showResolution && node.naturalWidth && node.naturalHeight && <span>{node.naturalWidth} × {node.naturalHeight}</span>}
+          {node.status === "failed" && <span title={node.error}>失败</span>}
         </div>}
-        {imageResults?.expanded && <span className="board-image-primary-label">主图</span>}
       </div>
-      <div className={`board-node-tools${imageResults || primaryChoice ? " at-bottom" : ""}`}>
+      {imageGroup?.expanded ? <div className="board-node-tools board-image-card-tools">
+        {asset && <button type="button" aria-label="下载图片" title="下载图片" onClick={() => void api.downloadAsset(asset).catch(() => onPreview(asset))}>
+          <Download size={13} />
+        </button>}
+        {imageGroup.promote && <button type="button" aria-label="设为主图" title="设为主图" onClick={imageGroup.promote}>
+          <Star size={13} />
+        </button>}
+        <button type="button" aria-label="删除图片节点" title="删除图片节点" onClick={() => onDelete(node.id)}>
+          <Trash2 size={13} />
+        </button>
+      </div> : <div className={`board-node-tools${imageGroup?.open ? " at-bottom" : ""}`}>
         {asset && <button type="button" title="替换图片" onClick={() => onPickImage(node.id)} onPointerDown={(event) => event.stopPropagation()}>
           <Upload size={12} />
         </button>}
@@ -189,7 +225,7 @@ function ImageNodeView({ node, asset, imageResults, primaryChoice, onImageLoad, 
         <button type="button" title="删除节点" onClick={() => onDelete(node.id)} onPointerDown={(event) => event.stopPropagation()}>
           <Trash2 size={12} />
         </button>
-      </div>
+      </div>}
     </>
   );
 }
@@ -367,14 +403,14 @@ function titleWithoutRole(title: string) {
 }
 
 export function BoardNodeView({
-  node, asset, editing, configConnections, configModel, imageResults, primaryChoice, onImageLoad, onStartEdit, onCommitText, onCancelEdit,
+  node, asset, editing, configConnections, configModel, imageGroup, imageDisplay, onImageLoad, onStartEdit, onCommitText, onCancelEdit,
   onPreview, onSelect, onEditConfig, onPickImage, onUploadMediaIntoNode, onRemoveAsset, onDelete, onCompareVersions, onExtractFrame,
 }: BoardNodeViewProps) {
   const settingRole = settingRoleOf(node);
-  const displayTitle = settingRole ? titleWithoutRole(node.title) : node.title;
+  const displayTitle = imageGroup?.title || (settingRole ? titleWithoutRole(node.title) : node.title);
   return (
     <>
-      <header className="board-node-head">
+      {!imageGroup?.expanded && <header className="board-node-head">
         {settingRole ? (
           <span className={`board-node-kind is-role is-${settingRole}`}>{SETTING_ROLE_LABEL[settingRole]}</span>
         ) : node.type === "image" ? (
@@ -400,7 +436,7 @@ export function BoardNodeView({
           : null}
         {node.type === "image" && asset && node.naturalWidth && node.naturalHeight
           ? <span className="board-image-resolution" title={`分辨率 ${node.naturalWidth} × ${node.naturalHeight}`}>{node.naturalWidth} × {node.naturalHeight}</span> : null}
-      </header>
+      </header>}
 
       {node.type === "text" ? (
         <TextNodeView
@@ -415,8 +451,8 @@ export function BoardNodeView({
         <ImageNodeView
           node={node}
           asset={asset}
-          imageResults={imageResults}
-          primaryChoice={primaryChoice}
+          imageGroup={imageGroup}
+          imageDisplay={imageDisplay}
           onImageLoad={onImageLoad}
           onPreview={onPreview}
           onSelect={onSelect}
