@@ -10,11 +10,12 @@
  *
  * 用 jimp 而不是客户端 canvas 回传：agent 的续跑是服务端驱动的，
  * 服务端要图时前端未必已经上传完，回传要额外一套请求 + 等待 + 超时协调（§11.3）。
- * Jimp 负责缩放和 JPEG 编码，WebP 由随应用分发的 WASM 解码，无需原生插件。
+ * 缩略图和高清预览由 Sharp 缩小解码；Jimp/WASM 保留给兼容回退和参考图处理。
  *
  * 所有函数**不抛异常**：缩略图是锦上添花，失败就该静默跳过让这一轮走盲改（§15）。
  */
 import fs from "node:fs/promises";
+import crypto from "node:crypto";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { Jimp, JimpMime } from "jimp";
@@ -22,6 +23,7 @@ import { MAX_INLINE_MEDIA_CHARS, MAX_REFERENCE_IMAGE_BYTES } from "../shared/typ
 import type { BrainContentPart } from "./brain.js";
 import type { AppDatabase, AssetRow } from "./db.js";
 import { GIF_VISION_MAX_FRAMES, readGifAnimation } from "./media-frames.js";
+import { legacyPreviewPixelLimit, rasterDimensions, sharpJpegPreview, withImageWork } from "./image-derivatives.js";
 
 /** 长边像素。512 实测 2000x1200 的 PNG 压到 36KB，base64 后约 48KB（§11.6） */
 export const THUMB_MAX_EDGE = 512;
@@ -165,33 +167,118 @@ export async function decodeRasterImage(bytes: Buffer) {
  * 写进 `assets.thumb_path`（相对 thumbs/ 的文件名）而不是绝对路径：
  * 数据目录被整个搬走时缩略图要跟着走。
  */
-export async function writeThumbnail(db: Pick<AppDatabase, "thumbsDir">, assetId: string, source: Buffer): Promise<string | null> {
-  // Jimp 不认 SVG；没有缩略图时前端直接显示原文件（<img> 能渲染 SVG），不做假占位图。
-  if (isSvgBytes(source)) return null;
-  const image = await decodeRasterImage(source);
-  if (!image) return null;
-  try {
-    image.scaleToFit({ w: THUMB_MAX_EDGE, h: THUMB_MAX_EDGE });
-    const jpeg = await image.getBuffer(JimpMime.jpeg, { quality: THUMB_QUALITY });
-    const fileName = `${assetId}.jpg`;
-    await fs.writeFile(path.join(db.thumbsDir, fileName), jpeg);
-    return fileName;
-  } catch {
-    return null;
-  }
+const derivativeJobs = new Map<string, Promise<string | null>>();
+
+async function writeRasterPreview(db: Pick<AppDatabase, "thumbsDir">, source: Buffer | (() => Promise<Buffer | null>), edge: number, quality: number, fileName: string) {
+  const key = `${path.resolve(db.thumbsDir)}:${fileName}`;
+  const pending = derivativeJobs.get(key);
+  if (pending) return pending;
+  const job = withImageWork(async () => {
+    const input = typeof source === "function" ? await source() : source;
+    if (!input || isSvgBytes(input)) return null;
+    let output = await sharpJpegPreview(input, edge, quality);
+    if (!output) {
+      const dimensions = rasterDimensions(input);
+      if (!dimensions || dimensions.pixels > legacyPreviewPixelLimit()) return null;
+      try {
+        const image = await decodeRasterImage(input);
+        if (!image) return null;
+        image.scaleToFit({ w: edge, h: edge });
+        output = await image.getBuffer(JimpMime.jpeg, { quality });
+      } catch {
+        return null;
+      }
+    }
+    if (!output) return null;
+    const filePath = path.join(db.thumbsDir, fileName);
+    const tempPath = `${filePath}.${crypto.randomUUID()}.tmp`;
+    try {
+      await fs.mkdir(db.thumbsDir, { recursive: true });
+      await fs.writeFile(tempPath, output);
+      await fs.rename(tempPath, filePath);
+      return fileName;
+    } catch {
+      await fs.rm(tempPath, { force: true }).catch(() => undefined);
+      return null;
+    }
+  }).catch(() => null);
+  derivativeJobs.set(key, job);
+  try { return await job; }
+  finally { derivativeJobs.delete(key); }
 }
 
-/** 读缩略图，没有就现缩现存（§11.4 的「使用时懒生成」，老产物走这条） */
+export async function writeThumbnail(db: Pick<AppDatabase, "thumbsDir">, assetId: string, source: Buffer): Promise<string | null> {
+  return writeRasterPreview(db, source, THUMB_MAX_EDGE, THUMB_QUALITY, `${assetId}.jpg`);
+}
+
+export const ASSET_PREVIEW_MAX_EDGE = 2048;
+
+const previewCache = new Map<string, Buffer>();
+let previewBytes = 0;
+const previewJobs = new Map<string, Promise<Buffer | null>>();
+const thumbnailJobs = new Map<string, Promise<string | null>>();
+const failedThumbnails = new Map<string, number>();
+
+export async function readAssetPreview(db: AppDatabase, asset: AssetRow): Promise<Buffer | null> {
+  const key = `${db.thumbsDir}:${asset.id}:${asset.sha256}`;
+  const existing = previewCache.get(key);
+  if (existing) {
+    previewCache.delete(key);
+    previewCache.set(key, existing);
+    return existing;
+  }
+  const pending = previewJobs.get(key);
+  if (pending) return pending;
+  if (db.isClosed || thumbnailJobs.size + previewJobs.size >= 8) return null;
+  const job = (async () => {
+    const file = assetAbsolutePath(db, asset);
+    if (!file) return null;
+    const output = await withImageWork(async () => {
+      const source = await readFileOrNull(file);
+      return source ? sharpJpegPreview(source, ASSET_PREVIEW_MAX_EDGE, 86, true) : null;
+    });
+    if (!output || db.isClosed || !db.getAsset(asset.id)) return null;
+    previewCache.set(key, output);
+    previewBytes += output.length;
+    while (previewBytes > 32 * 1024 * 1024 || previewCache.size > 48) {
+      const oldest = previewCache.keys().next().value!;
+      previewBytes -= previewCache.get(oldest)!.length;
+      previewCache.delete(oldest);
+    }
+    return output;
+  })().catch(() => null).finally(() => previewJobs.delete(key));
+  previewJobs.set(key, job);
+  return job;
+}
+
+/** 缓存缺失时按素材合并请求，失败短期内不重复解码。 */
 export async function ensureThumbnail(db: AppDatabase, asset: AssetRow): Promise<string | null> {
   if (asset.thumbPath) {
     const existing = await readFileOrNull(thumbAbsolutePath(db, asset.thumbPath));
-    if (existing) return asset.thumbPath;
+    if (existing && detectImageMime(existing) === "image/jpeg") return asset.thumbPath;
   }
-  const original = await readFileOrNull(assetAbsolutePath(db, asset));
-  if (!original) return null;
-  const fileName = await writeThumbnail(db, asset.id, original);
-  if (fileName) db.setAssetThumbPath(asset.id, fileName);
-  return fileName;
+  if (!asset.mimeType.startsWith("image/") || asset.mimeType === "image/svg+xml" || db.isClosed) return null;
+  const key = `${db.thumbsDir}:${asset.id}`;
+  const pending = thumbnailJobs.get(key);
+  if (pending) return pending;
+  if ((failedThumbnails.get(key) ?? 0) > Date.now() || thumbnailJobs.size + previewJobs.size >= 8) return null;
+  const job = (async () => {
+    const sourcePath = assetAbsolutePath(db, asset);
+    const fileName = sourcePath && await writeRasterPreview(db, async () => db.isClosed ? null : readFileOrNull(sourcePath), THUMB_MAX_EDGE, THUMB_QUALITY, `${asset.id}.jpg`);
+    if (!fileName) {
+      if (failedThumbnails.size >= 256) failedThumbnails.delete(failedThumbnails.keys().next().value!);
+      failedThumbnails.set(key, Date.now() + 60_000);
+      return null;
+    }
+    if (db.isClosed || !db.getAsset(asset.id)) {
+      await fs.rm(path.join(db.thumbsDir, fileName), { force: true }).catch(() => undefined);
+      return null;
+    }
+    db.setAssetThumbPath(asset.id, fileName);
+    return fileName;
+  })().catch(() => null).finally(() => thumbnailJobs.delete(key));
+  thumbnailJobs.set(key, job);
+  return job;
 }
 
 /**

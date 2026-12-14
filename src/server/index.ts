@@ -4,6 +4,7 @@ import { createApp } from "./app.js";
 import { loadEnvFiles } from "./security.js";
 import { getWpsPreviewJobs } from "./wps-preview.js";
 import { cleanupExpiredCandidates, reconcileCandidates } from "./document-publish.js";
+import { startThumbnailWarmup } from "./thumbnail-warmup.js";
 import { purgeExpiredConversationTrash } from "./conversation-trash.js";
 
 loadEnvFiles();
@@ -12,6 +13,7 @@ const port = Number(process.env.PORT || 17891);
 const dataDir = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.resolve("data");
 const { app, context } = createApp({ dataDir });
 
+let stopThumbnailWarmup: (() => void) | undefined;
 const server = app.listen(port, "127.0.0.1", () => {
   const address = server.address();
   if (address && typeof address !== "string") getWpsPreviewJobs(context.db).setOrigin(`http://127.0.0.1:${address.port}`);
@@ -36,9 +38,11 @@ const server = app.listen(port, "127.0.0.1", () => {
     void purgeExpiredConversationTrash(context.db);
   }, 6 * 60 * 60 * 1000);
   sweep.unref();
+  stopThumbnailWarmup = startThumbnailWarmup(context.db);
 });
 
 function shutdown() {
+  stopThumbnailWarmup?.();
   server.close(() => {
     // 先让 Agent 解绑 TaskRunner 的订阅并中断在跑的那一轮，再关库
     context.agent.dispose();

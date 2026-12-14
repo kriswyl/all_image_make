@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   adapterDefaultEndpoint, buildChannelDrafts, findConflictChannels, findProviderPreset,
-  normalizeBaseUrl, PROVIDER_PRESETS,
+  normalizeBaseUrl, PROVIDER_PRESETS, buildOneKeyDrafts, configuredChannelName,
 } from "../src/shared/provider-presets";
 import type { Channel } from "../src/shared/types";
 
@@ -31,6 +31,7 @@ describe("provider presets", () => {
       "tiantoken-seedream",
       "tiantoken-midjourney",
       "tiantoken-wan-video",
+      "tiantoken-gemini-omni-video",
       "tiantoken-grok-video",
       "tiantoken-seedance",
       "tiantoken-kling-video",
@@ -41,6 +42,17 @@ describe("provider presets", () => {
     ]);
     // 向量引擎模板暂时下线；手工自定义渠道仍然可以填它的 Base URL
     expect(PROVIDER_PRESETS.some((preset) => preset.id.startsWith("vectorengine"))).toBe(false);
+  });
+
+  it("uses the Gemini video channel name for both setup paths and legacy default names", () => {
+    const preset = findProviderPreset("tiantoken-gemini-omni-video")!;
+    const name = "词元流墟·gemini视频";
+    expect(buildChannelDrafts(preset, [selectionFor(preset, "gemini-omni-video")])[0]?.name).toBe(name);
+    expect(buildOneKeyDrafts("", ["gemini-omni-video"])[0]?.name).toBe(name);
+    expect(configuredChannelName("词元流墟 · Gemini Omni 1.2 Flash", "gemini-omni-video")).toBe(name);
+    expect(configuredChannelName("词元流墟-Gemini Omni 视频", "gemini-omni-video")).toBe(name);
+    expect(configuredChannelName("词元流墟-Gemini Omni 视频", "grok-video")).toBe("词元流墟-Gemini Omni 视频");
+    expect(configuredChannelName("视频测试", "gemini-omni-video")).toBe("视频测试");
   });
 
   it("exposes the chat brain as an openai-chat unit, not a generation unit", () => {
@@ -128,6 +140,7 @@ describe("provider presets", () => {
     const models = findProviderPreset("tiantoken-gemini")!.units[0].models;
     expect(models).toContain("gemini-nano-banana-2.1");
     expect(models).toContain("gemini-nano-banana-2.1-preview");
+    expect(models.slice(-2)).toEqual(["gemini-nano-banana-3", "gemini-nano-banana-3-c"]);
   });
 });
 

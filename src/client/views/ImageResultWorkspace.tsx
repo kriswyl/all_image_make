@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { createPortal } from "react-dom";
-import { AlertCircle, Copy, Download, Eye, Image as ImageIcon, RotateCcw, Square, Wand2, X } from "lucide-react";
+import { AlertCircle, Copy, Download, Ellipsis, Eye, Grid2X2, Image as ImageIcon, List, RotateCcw, Square, Wand2, X } from "lucide-react";
 import { midjourneyButtonLabel, midjourneyUsableButtons, type MidjourneyButton } from "../../shared/midjourney";
 import type { Asset, Task } from "../../shared/types";
 import { api } from "../api";
@@ -11,14 +11,15 @@ import { formatTime, GenerationActivity, StatusBadge, statusLabels, terminalStat
 import { MidjourneyActions } from "../ui/MidjourneyActions";
 import { LoadingIndicator } from "../ui/LoadingIndicator";
 import { useAnchoredPanelStyle, usePanelDismiss, type PanelAnchorRect } from "../video/useAnchoredPanel";
-import { ImageActionMenu } from "../ui/ImageActionMenu";
+import { ImageActionMenu, type ImageAction } from "../ui/ImageActionMenu";
 import { useWorkspaceActive } from "../WorkspaceSurface";
 import { IMAGE_STARTERS } from "./image-starters";
 import { retryImageResult } from "./image-result-actions";
 
-export function ImageResultWorkspace({ task, tasks, references, onDiagnostics, onTask, onSelectTask, onToast, onStarterPrompt }: {
+export function ImageResultWorkspace({ task, tasks, references, onDiagnostics, onTask, onSelectTask, onToast, onOpenLibrary, onStarterPrompt }: {
   task: Task | null; tasks: Task[]; references: ReferenceController;
   onDiagnostics: (task: Task) => void; onTask: (task: Task) => void; onSelectTask: (task: Task) => void; onToast: (kind: Toast["kind"], message: string) => void;
+  onOpenLibrary?: () => void;
   /** 空态里点示例图：把对应提示词填进下方输入框 */
   onStarterPrompt?: (prompt: string) => void;
 }) {
@@ -29,32 +30,63 @@ export function ImageResultWorkspace({ task, tasks, references, onDiagnostics, o
   const [selectedAssetId, setSelectedAssetId] = useState<string | null>(null);
   const [copying, setCopying] = useState(false);
   const [actingCustomId, setActingCustomId] = useState<string | null>(null);
-  const [historyMenu, setHistoryMenu] = useState<{ taskId: string; anchor: PanelAnchorRect; trigger: HTMLButtonElement } | null>(null);
+  const [historyMenu, setHistoryMenu] = useState<{ taskId: string; anchor: PanelAnchorRect | HTMLButtonElement; trigger: HTMLButtonElement } | null>(null);
   const historyMenuRef = useRef<HTMLDivElement>(null);
+  const [historyExpanded, setHistoryExpanded] = useState(false);
+  const historyListRef = useRef<HTMLDivElement>(null);
+  const historyListId = useId();
+  const historyScroll = useRef<{ taskId: string; fraction: number; atTop: boolean; restoredTop?: number } | null>(null);
   const midjourneyButtons = task?.model === "mj_upscale"
     ? []
     : midjourneyUsableButtons(task?.remoteMeta?.midjourney?.buttons ?? []);
   const continueQuery = task?.errorCode === "VIDEO_TIMEOUT";
-  /**
-   * 预取当前结果图的字节。Ctrl+C 是用户手势，剪贴板写入要尽量在激活期内完成；
-   * 等一次 fetch 再 write 有被浏览器判定「不是用户操作」的风险，所以先缓存。
-   */
-  const activeAssetBlob = useRef<{ id: string; blob: Blob } | null>(null);
   // 生成中的任务占据固定位置，完成后原位变成缩略图。
   const recentTasks = tasks.slice(0, 12);
   const historyTask = recentTasks.find(item => item.id === historyMenu?.taskId);
   const historyAsset = historyTask && terminalStatuses.includes(historyTask.status) ? historyTask.assets[0] : undefined;
-  const historyMenuStyle = useAnchoredPanelStyle(Boolean(historyAsset), historyMenu?.anchor ?? null, 88, 50);
+  const historyMenuStyle = useAnchoredPanelStyle(Boolean(historyAsset), historyMenu?.anchor ?? null, 148, 216, "end");
   const closeHistoryMenu = useCallback(() => {
     if (historyMenuRef.current?.contains(document.activeElement)) historyMenu?.trigger.focus({ preventScroll: true });
     setHistoryMenu(null);
   }, [historyMenu]);
-  usePanelDismiss(Boolean(historyAsset), closeHistoryMenu, historyMenuRef, null, true);
+  usePanelDismiss(Boolean(historyAsset), closeHistoryMenu, historyMenuRef, historyMenu?.trigger ?? null, true);
+  useEffect(() => { if (!workspaceActive) { setHistoryMenu(null); setPreviewAsset(null); } }, [workspaceActive]);
   useEffect(() => {
     if (!historyAsset) return;
-    window.addEventListener("scroll", closeHistoryMenu, true);
-    return () => window.removeEventListener("scroll", closeHistoryMenu, true);
+    const dismissOnScroll = (event: Event) => {
+      if (event.target instanceof Node && historyMenuRef.current?.contains(event.target)) return;
+      closeHistoryMenu();
+    };
+    window.addEventListener("scroll", dismissOnScroll, true);
+    return () => window.removeEventListener("scroll", dismissOnScroll, true);
   }, [closeHistoryMenu, historyAsset]);
+
+  function toggleHistory() {
+    const list = historyListRef.current;
+    if (list && historyScroll.current?.restoredTop !== list.scrollTop) {
+      const tile = Array.from(list.children as HTMLCollectionOf<HTMLElement>)
+        .find((item) => item.offsetTop + item.offsetHeight > list.scrollTop);
+      historyScroll.current = tile?.dataset.taskId ? {
+        taskId: tile.dataset.taskId,
+        fraction: Math.max(0, list.scrollTop - tile.offsetTop) / Math.max(1, tile.offsetHeight),
+        atTop: list.scrollTop === 0,
+      } : null;
+    }
+    closeHistoryMenu();
+    setHistoryExpanded((expanded) => !expanded);
+  }
+
+  useLayoutEffect(() => {
+    const list = historyListRef.current;
+    const anchor = historyScroll.current;
+    if (!list || !anchor) return;
+    const tile = Array.from(list.children as HTMLCollectionOf<HTMLElement>)
+      .find((item) => item.dataset.taskId === anchor.taskId);
+    if (!tile) return;
+    // Retain the visible asset as one-column rows become pairs.
+    list.scrollTop = anchor.atTop ? 0 : tile.offsetTop + anchor.fraction * tile.offsetHeight;
+    anchor.restoredTop = list.scrollTop;
+  }, [historyExpanded]);
 
   const activeAsset = task?.assets.find((item) => item.id === selectedAssetId) ?? task?.assets[0] ?? null;
   useEffect(() => { setSelectedAssetId(null); }, [task?.id]);
@@ -65,37 +97,22 @@ export function ImageResultWorkspace({ task, tasks, references, onDiagnostics, o
     return () => window.removeEventListener("keydown", closeOnEscape);
   }, [previewAsset]);
 
-  useEffect(() => {
-    if (!activeAsset || !activeAsset.mimeType.startsWith("image/")) {
-      activeAssetBlob.current = null;
-      return;
-    }
-    let cancelled = false;
-    const assetId = activeAsset.id;
-    void fetch(api.assetUrl(activeAsset.url))
-      .then((response) => response.ok ? response.blob() : Promise.reject(new Error(`HTTP ${response.status}`)))
-      .then((blob) => { if (!cancelled) activeAssetBlob.current = { id: assetId, blob }; })
-      .catch(() => { /* 复制时再兜底取一次 */ });
-    return () => { cancelled = true; };
-  }, [activeAsset?.id, activeAsset?.url]);
-
   /**
    * 把当前结果图复制进系统剪贴板。
    * Ctrl/Cmd+C 只在没有输入框焦点、也没有选中文字时接管，避免和正常复制冲突。
    */
-  const copyActiveImage = useCallback(async () => {
-    if (!activeAsset || !activeAsset.mimeType.startsWith("image/") || copying) return;
+  const copyResultImage = useCallback(async (asset: Asset) => {
+    if (!asset.mimeType.startsWith("image/") || copying) return;
     setCopying(true);
     try {
-      const cached = activeAssetBlob.current?.id === activeAsset.id ? activeAssetBlob.current.blob : null;
-      await copyImageToClipboard(cached ?? (() => api.assetAsFile(activeAsset)));
+      await copyImageToClipboard(() => api.assetAsFile(asset));
       onToast("success", "图片已复制到剪贴板");
     } catch (error) {
       onToast("error", error instanceof Error ? error.message : "复制图片失败");
     } finally {
       setCopying(false);
     }
-  }, [activeAsset, copying, onToast]);
+  }, [copying, onToast]);
 
   useEffect(() => {
     if (!workspaceActive) return;
@@ -106,11 +123,11 @@ export function ImageResultWorkspace({ task, tasks, references, onDiagnostics, o
       if (window.getSelection()?.toString()) return;
       if (!activeAsset || !activeAsset.mimeType.startsWith("image/")) return;
       event.preventDefault();
-      void copyActiveImage();
+      void copyResultImage(activeAsset);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [workspaceActive, activeAsset, copyActiveImage]);
+  }, [workspaceActive, activeAsset, copyResultImage]);
 
   async function cancel() {
     if (!task) return;
@@ -140,11 +157,12 @@ export function ImageResultWorkspace({ task, tasks, references, onDiagnostics, o
       return;
     }
     const trigger = event.currentTarget;
-    const rect = trigger.getBoundingClientRect();
-    const fromKeyboard = event.clientX === 0 && event.clientY === 0;
-    const x = fromKeyboard ? rect.left : event.clientX;
-    const y = fromKeyboard ? rect.bottom : event.clientY;
-    setHistoryMenu({ taskId: item.id, trigger, anchor: { left: x, right: x, top: y, bottom: y } });
+    const atPointer = event.type === "contextmenu" && (event.clientX !== 0 || event.clientY !== 0);
+    const anchor = atPointer
+      ? { left: event.clientX, right: event.clientX, top: event.clientY, bottom: event.clientY }
+      : trigger;
+    setHistoryMenu((current) => event.type === "click" && current?.trigger === trigger
+      ? null : { taskId: item.id, trigger, anchor });
   }
 
   async function midjourneyAct(button: MidjourneyButton) {
@@ -177,8 +195,16 @@ export function ImageResultWorkspace({ task, tasks, references, onDiagnostics, o
     );
   }
 
+  const historyActions: ImageAction[] = historyAsset && historyTask ? [
+    { label: "下载", icon: Download, disabled: downloading, onSelect: () => void download(historyAsset) },
+    { label: "复制", icon: Copy, disabled: copying, onSelect: () => void copyResultImage(historyAsset) },
+    { label: "重绘", icon: RotateCcw, onSelect: () => void retryImageResult(historyTask, onTask, onToast) },
+    { label: "诊断", icon: Eye, onSelect: () => onDiagnostics(historyTask) },
+    { label: "添加参考图", icon: Wand2, disabled: references.reading, onSelect: () => void references.addFromAsset(historyAsset) },
+  ] : [];
+
   return (
-    <section className="image-results" aria-label="图片生成结果">
+    <section className={`image-results${recentTasks.length ? " has-history" : ""}${historyExpanded ? " is-history-expanded" : ""}`} aria-label="图片生成结果">
       <div className="image-preview-column">
         <div className="image-result-heading">
           {task ? <><StatusBadge status={task.status} /><span title={`${task.channelName} · ${formatTime(task.createdAt)}`}>{task.model}</span></> : null}
@@ -189,12 +215,12 @@ export function ImageResultWorkspace({ task, tasks, references, onDiagnostics, o
             { label: "下载", tooltip: "下载原图", icon: Download, disabled: downloading, onSelect: () => void download(activeAsset) },
             { label: "参考", tooltip: "用作参考图", icon: Wand2, disabled: references.reading, onSelect: () => void references.addFromAsset(activeAsset) },
           ]} actions={[
-            { label: "复制", tooltip: "复制图片（Ctrl+C）", icon: Copy, disabled: copying, onSelect: () => void copyActiveImage() },
+            { label: "复制", tooltip: "复制图片（Ctrl+C）", icon: Copy, disabled: copying, onSelect: () => void copyResultImage(activeAsset) },
             ...(!busy ? [{ label: continueQuery ? "续查" : "重绘", tooltip: continueQuery ? "继续查询原任务" : "按原参数重新生成", icon: RotateCcw, onSelect: () => void retry() }] : []),
             { label: "诊断", icon: Eye, onSelect: () => onDiagnostics(task) },
           ]}>
             <button className="image-preview-trigger" type="button" onClick={() => setPreviewAsset(activeAsset)} aria-label="放大预览图片">
-              <img src={api.assetUrl(activeAsset.url)} alt="生成结果" />
+              <ImageThumbnail key={activeAsset.id} asset={activeAsset} main />
             </button>
           </ImageActionMenu>
         ) : <div className="result-stage image-result-stage">
@@ -230,7 +256,7 @@ export function ImageResultWorkspace({ task, tasks, references, onDiagnostics, o
                     aria-label={`使用示例：${starter.label}，点击把提示词填入输入框`}
                     onClick={() => onStarterPrompt?.(starter.prompt)}
                   >
-                    <img src={starter.src} alt="" loading="lazy" decoding="async" draggable={false} />
+                    <img src={workspaceActive ? starter.src : undefined} alt="" loading="lazy" decoding="async" draggable={false} />
                   </button>
                 ))}
               </div>
@@ -265,48 +291,74 @@ export function ImageResultWorkspace({ task, tasks, references, onDiagnostics, o
           />
         ) : null}
       </div>
-      {/* 最近生成挪到右侧：左边留给结果，阅读顺序「先看结果，再翻历史」 */}
-      <nav className="image-history" aria-label="最近生成">
-        <div className="image-history-list">
+      {recentTasks.length > 0 && <nav className="image-history" aria-label="最近生成">
+        <div className="image-history-head">
+          {historyExpanded && <h2 className="image-history-heading">素材库</h2>}
+          {historyExpanded && onOpenLibrary && <button type="button" className="image-history-manage" onClick={onOpenLibrary}>管理</button>}
+          <button type="button" className="image-history-toggle" aria-expanded={historyExpanded} aria-controls={historyListId}
+            aria-label={historyExpanded ? "收起素材栏" : "展开素材栏"} onClick={toggleHistory}>
+            {historyExpanded ? <List size={16} aria-hidden="true" /> : <Grid2X2 size={15} aria-hidden="true" />}
+          </button>
+        </div>
+        <div className="image-history-list" ref={historyListRef} id={historyListId}>
           {recentTasks.map((item) => {
             const pending = !terminalStatuses.includes(item.status);
-            const label = `${statusLabels[item.status]}：${item.prompt}`;
+            const cover = pending ? undefined : item.assets[0];
+            const name = cover?.title?.trim() || item.prompt.trim() || cover?.fileName || statusLabels[item.status];
+            const label = `${statusLabels[item.status]}：${name}`;
             return (
-              <button
-                key={item.id}
-                type="button"
-                className="image-history-item"
-                aria-current={item.id === task?.id ? "true" : undefined}
-                title={`${label} · ${formatTime(item.createdAt)}`}
-                aria-label={label}
-                aria-haspopup={!pending && item.assets[0] ? "menu" : undefined}
-                onClick={() => onSelectTask(item)}
-                onContextMenu={(event) => openHistoryMenu(event, item)}
-              >
-                {pending ? <LoadingIndicator variant="dots" size={28} />
-                  : item.assets[0] ? <ImageThumbnail asset={item.assets[0]} />
-                    : item.status === "succeeded" ? <ImageIcon size={19} /> : <AlertCircle size={19} />}
-                {!pending && item.assets.length > 1 ? <span className="recent-thumb-count">{item.assets.length}</span> : null}
-              </button>
+              <div key={item.id} className="image-history-tile" data-task-id={item.id}>
+                <button
+                  type="button"
+                  className="image-history-item"
+                  aria-current={item.id === task?.id ? "true" : undefined}
+                  aria-label={label}
+                  onClick={() => { setSelectedAssetId(null); onSelectTask(item); }}
+                  onContextMenu={(event) => openHistoryMenu(event, item)}
+                >
+                  {pending ? <LoadingIndicator variant="dots" size={28} />
+                    : cover ? <ImageThumbnail asset={cover} />
+                      : item.status === "succeeded" ? <ImageIcon size={19} /> : <AlertCircle size={19} />}
+                  {historyExpanded && <span className="image-history-name" aria-hidden="true">{name}</span>}
+                </button>
+                {historyExpanded && cover && <div className="image-history-actions">
+                  <button type="button" aria-label={`下载 ${name}`} title="下载原图" disabled={downloading}
+                    onClick={() => void download(cover)}><Download size={13} aria-hidden="true" /></button>
+                  <button type="button" aria-label={`引用 ${name}`} title="添加参考图" disabled={references.reading}
+                    onClick={() => void references.addFromAsset(cover)}><Wand2 size={13} aria-hidden="true" /></button>
+                  <button type="button" aria-label={`${name}的图片操作`} aria-haspopup="menu" aria-expanded={historyMenu?.taskId === item.id}
+                    onClick={(event) => openHistoryMenu(event, item)}><Ellipsis size={15} aria-hidden="true" /></button>
+                </div>}
+              </div>
             );
           })}
         </div>
-      </nav>
-      {historyAsset && historyMenuStyle ? createPortal(
+      </nav>}
+      {historyActions.length && historyMenuStyle ? createPortal(
         <div className="image-history-context-menu" ref={historyMenuRef} style={historyMenuStyle}
-          role="menu" aria-label="生成历史操作" onContextMenu={(event) => event.preventDefault()}>
-          <div className="image-action-row">
-            <button type="button" role="menuitem" autoFocus disabled={downloading} onClick={() => {
-              closeHistoryMenu();
-              void download(historyAsset);
-            }}>
-              <Download size={15} aria-hidden="true" />下载
-            </button>
-          </div>
+          role="menu" aria-label="生成历史操作" onContextMenu={(event) => event.preventDefault()}
+          onKeyDown={(event) => {
+            if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+            event.preventDefault();
+            const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"));
+            if (!items.length) return;
+            const current = items.indexOf(document.activeElement as HTMLButtonElement);
+            const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1
+              : (current + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+            items[next]?.focus();
+          }}>
+          {historyActions.map(({ label, icon: Icon, disabled, onSelect }, index) => (
+            <div key={label} className="image-action-row">
+              <button type="button" role="menuitem" autoFocus={index === historyActions.findIndex((action) => !action.disabled)}
+                disabled={disabled} onClick={() => { closeHistoryMenu(); onSelect(); }}>
+                <Icon size={15} aria-hidden="true" />{label}
+              </button>
+            </div>
+          ))}
         </div>,
         document.body,
       ) : null}
-      {previewAsset ? (
+      {workspaceActive && previewAsset ? (
         <div className="image-preview-backdrop" role="dialog" aria-modal="true" aria-label="图片预览" onMouseDown={(event) => { if (event.target === event.currentTarget) setPreviewAsset(null); }}>
           <div className="image-preview">
             <img src={api.assetUrl(previewAsset.url)} alt="生成结果放大预览" />
@@ -318,18 +370,16 @@ export function ImageResultWorkspace({ task, tasks, references, onDiagnostics, o
   );
 }
 
-function ImageThumbnail({ asset }: { asset: Asset }) {
-  const originalUrl = api.assetUrl(asset.url);
-  const thumbnailUrl = asset.thumbUrl ? api.assetUrl(asset.thumbUrl) : originalUrl;
-  return <img
-    src={thumbnailUrl}
-    alt=""
-    loading="lazy"
-    decoding="async"
-    onError={(event) => {
-      if (event.currentTarget.getAttribute("src") !== originalUrl) event.currentTarget.src = originalUrl;
-    }}
-  />;
+function ImageThumbnail({ asset, main = false }: { asset: Asset & { previewUrl?: string | null }; main?: boolean }) {
+  const active = useWorkspaceActive();
+  const [failedPreview, setFailedPreview] = useState<string>();
+  const [failedThumb, setFailedThumb] = useState<string>();
+  const preview = main && asset.previewUrl && asset.previewUrl !== failedPreview ? asset.previewUrl : null;
+  const src = preview || asset.thumbUrl;
+  if (!active) return null;
+  if (!src || src === failedThumb || src === failedPreview) return <ImageIcon aria-label="暂无缩略图" />;
+  return <img key={src} src={api.assetUrl(src)} alt={main ? "生成结果" : ""} loading={main ? "eager" : "lazy"}
+    decoding="async" onError={() => preview ? setFailedPreview(src) : setFailedThumb(src)} />;
 }
 
 

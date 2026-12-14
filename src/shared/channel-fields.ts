@@ -69,6 +69,7 @@ export const CHANNEL_FIELD_SUPPORT: Partial<Record<AdapterType, Partial<Record<G
   },
   "kling-video": { aspectRatio: "param", duration: "param", resolution: "param", audio: "param", watermark: "param" },
   "minimax-video": { ratio: "param", duration: "param", resolution: "param" },
+  "gemini-omni-video": { aspectRatio: "param", duration: "param", resolution: "param" },
   "grok-video": { aspectRatio: "param", duration: "param", resolution: "param" },
 };
 

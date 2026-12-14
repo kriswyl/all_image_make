@@ -1,3 +1,5 @@
+import { BANANA_3_MODELS } from "./gemini-image.js";
+import { GEMINI_OMNI_VIDEO_ADAPTER, GEMINI_OMNI_VIDEO_MODEL } from "./gemini-omni-video.js";
 import { BRAND } from "./brand.generated.js";
 import type { AdapterType, AuthType, Channel, ChannelInput } from "./types.js";
 import { defaultEndpointFor } from "./adapter-endpoints.js";
@@ -68,6 +70,13 @@ export interface ChannelDraft {
 
 const GPT_MODELS = ["gpt-image-2", "gpt-image-2.5-sunburst", "gpt-image-2.5-flare", "gpt-image-2.6-flare", "gpt-image-2.6-sunburst"];
 const GPT_C_MODELS = ["gpt-image-2-c", "gpt-image-2.5-sunburst-c", "gpt-image-2.5-flare-c", "gpt-image-2.6-flare-c", "gpt-image-2.6-sunburst-c"];
+const TIANTOKEN_GEMINI_VIDEO_NAME = `${BRAND.provider.name}·gemini视频`;
+
+export function configuredChannelName(name: string, adapter: AdapterType) {
+  if (adapter === GEMINI_OMNI_VIDEO_ADAPTER && (name === `${BRAND.provider.name} · Gemini Omni 1.2 Flash`
+    || name === `${BRAND.provider.name}-Gemini Omni 视频`)) return TIANTOKEN_GEMINI_VIDEO_NAME;
+  return name;
+}
 const GEMINI_MODELS = [
   "gemini-3.1-flash-image",
   "gemini-3.1-flash-image-preview",
@@ -76,6 +85,7 @@ const GEMINI_MODELS = [
   "gemini-3-pro-image",
   "gemini-nano-banana-2.1",
   "gemini-nano-banana-2.1-preview",
+  ...BANANA_3_MODELS,
 ];
 const GROK_VIDEO_MODELS = ["grok-imagine-video", "grok-imagine-video-1.5-preview", "grok-imagine-video-1.5"];
 const WAN_VIDEO_MODELS = ["wan3.0-video"];
@@ -206,6 +216,22 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
         models: WAN_VIDEO_MODELS,
       },
     ],
+  },
+  {
+    id: "tiantoken-gemini-omni-video",
+    label: TIANTOKEN_GEMINI_VIDEO_NAME,
+    baseUrl: BRAND.provider.baseUrl,
+    logo: BRAND.provider.logo,
+    units: [{
+      id: GEMINI_OMNI_VIDEO_ADAPTER,
+      label: "Gemini Omni 1.2 Flash",
+      description: "支持文生与单张首帧，720p，3–15 秒",
+      adapterType: GEMINI_OMNI_VIDEO_ADAPTER,
+      authType: "bearer",
+      channelName: TIANTOKEN_GEMINI_VIDEO_NAME,
+      secretEnv: "TIANTOKEN_GEMINI_OMNI_VIDEO_API_KEY",
+      models: [GEMINI_OMNI_VIDEO_MODEL],
+    }],
   },
   {
     id: "tiantoken-grok-video",
@@ -375,7 +401,7 @@ export const ONE_KEY_PRESET: ProviderPreset = {
   units: PROVIDER_PRESETS.flatMap((preset) => preset.units.map((unit) => ({
     ...unit,
     // 名字要能一眼认出是哪一类模型，否则列表里 12 行全叫「词元流墟」
-    channelName: `${BRAND.provider.name} · ${unit.label}`,
+    channelName: configuredChannelName(`${BRAND.provider.name} · ${unit.label}`, unit.adapterType),
     secretEnv: ONE_KEY_SECRET_ENV,
     ...(preset.uploadEndpoint ? { uploadEndpoint: preset.uploadEndpoint } : {}),
     ...(preset.uploadHeaders ? { uploadHeaders: preset.uploadHeaders } : {}),

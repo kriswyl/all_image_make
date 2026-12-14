@@ -14,6 +14,7 @@ import { ImagePromptComposer } from "../src/client/views/ImagePromptComposer";
 import { ImageActionMenu } from "../src/client/ui/ImageActionMenu";
 import { GlobalTooltip } from "../src/client/ui/GlobalTooltip";
 import { Copy, Download } from "lucide-react";
+import { AssetLibrary } from "../src/client/chat/AssetLibrary";
 import { HistoryView } from "../src/client/views/HistoryView";
 import { useImagePaste } from "../src/client/useImagePaste";
 import { WorkspaceSurface } from "../src/client/WorkspaceSurface";
@@ -69,11 +70,49 @@ it("豆包工作台按共享规格提交尺寸和参考图，并注册每个单�
       model, count: 4, size: "2816x1584", watermark: false, timeoutMs: 300000,
     }), images.map(image => image.file));
     expect(onTask.mock.calls.map(([item]) => item.id)).toEqual([...created].reverse().map(item => item.id));
-    const watermark = host.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
-    expect(watermark.checked).toBe(false);
+    const watermark = host.querySelector<HTMLButtonElement>('[role="switch"][aria-label="AI 生成水印"]')!;
+    expect(watermark.getAttribute("aria-checked")).toBe("false");
     act(() => { watermark.click(); });
     await act(async () => { host.querySelector<HTMLButtonElement>(".image-submit")!.click(); });
     expect(submit).toHaveBeenLastCalledWith(expect.objectContaining({ watermark: true }), images.map(image => image.file));
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+  }
+});
+
+it("豆包 5.5 工作台空提示词也能按单任务拆层，并开启文字识别", async () => {
+  const model = "doubao-seedream-5-5";
+  const channel: Channel = { ...imageChannel, id: "seedream55", adapterType: "seedream-image", models: [model] };
+  const draft = `vector-image:generation-draft:${channel.adapterType}:${channel.id}:${model}:`;
+  localStorage.setItem(`${draft}count`, "4");
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const noop = () => {};
+  const file = new File(["image"], "ref.png");
+  const references: ReferenceController = {
+    images: [{ file, previewUrl: "blob:ref" }], reading: false, select: noop, dropFiles: noop, remove: noop, clear: noop, addFromAsset: async () => {},
+  };
+  const submit = vi.spyOn(api, "generate").mockResolvedValue(task("layers", channel, []));
+  vi.spyOn(window, "confirm").mockReturnValue(true);
+  try {
+    act(() => root.render(<GenerateView channels={[channel]} selectedChannelId={channel.id} selectedModel={model}
+      tasks={[]} activeTask={null} references={references} inpaint={{ mask: null, apply: noop, clear: noop }}
+      onChannelChange={noop} onModelChange={noop} onTask={noop} onSelectTask={noop} onAddChannel={noop}
+      onConfigureChannel={noop} onToast={noop} onDiagnostics={noop} />));
+    const toggle = (name: string) => host.querySelector<HTMLButtonElement>(`[role="switch"][aria-label="${name}"]`)!;
+    expect(host.querySelector("select")).toBeNull();
+    act(() => host.querySelector<HTMLButtonElement>('button[aria-label="提示词优化"]')!.click());
+    expect(document.body.querySelector('[role="listbox"]')?.textContent).not.toContain("极速");
+    act(() => toggle("图层分解").click());
+    expect(host.querySelector(".parameter-dependent")?.getAttribute("data-open")).toBe("true");
+    act(() => toggle("识别文字图层（OCR）").click());
+    expect(host.querySelector('button[aria-label="背景"]')).toBeNull();
+    await act(async () => { host.querySelector<HTMLButtonElement>(".image-submit")!.click(); });
+    expect(submit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      model, size: "auto", count: 1, seedreamOptions: { layerDecomposition: true, textRecognition: true },
+    }), [file], undefined);
   } finally {
     act(() => root.unmount());
     host.remove();
@@ -251,7 +290,7 @@ it("工作台切换模型后显示真实额度并保留已选参考图", async (
 });
 
 function asset(id: string, taskId: string): Asset {
-  return { id, taskId, fileName: id + ".png", mimeType: "image/png", url: "/assets/" + id, byteSize: 10, createdAt };
+  return { id, taskId, fileName: id + ".png", mimeType: "image/png", url: "/assets/" + id, thumbUrl: "/thumb/" + id, byteSize: 10, createdAt };
 }
 
 function task(id: string, channel: Channel, assets: Asset[]): Task {
@@ -329,45 +368,193 @@ it("图片工作台可在提示词和页面空白处粘贴参考图，切页后�
   }
 });
 
-it("右键生成历史时直接下载该缩略图对应的原图，左键仍用于切换任务", async () => {
+it("主图按需加载预览，失败只尝试缩略图，离开工作台释放原图", async () => {
+  vi.stubGlobal("fetch", vi.fn());
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  const noop = () => {};
+  const references: ReferenceController = {
+    images: [], reading: false, select: noop, dropFiles: noop, remove: noop, clear: noop, addFromAsset: async () => {},
+  };
+  const assets = [
+    { ...asset("one", "result"), previewUrl: "/preview/one" },
+    { ...asset("two", "result"), previewUrl: "/preview/two" },
+    { ...asset("missing", "result"), thumbUrl: null },
+    { ...asset("gif", "result"), mimeType: "image/gif" },
+    { ...asset("svg", "result"), mimeType: "image/svg+xml" },
+  ];
+  const result = task("result", imageChannel, assets);
+  const render = (active: boolean) => act(async () => root.render(<WorkspaceSurface view="generate" active={active}>
+    <ImageResultWorkspace task={result} tasks={[result]} references={references} onTask={noop} onSelectTask={noop}
+      onToast={noop} onDiagnostics={noop} onOpenLibrary={noop} />
+  </WorkspaceSurface>));
+  const main = () => host.querySelector(".image-preview-trigger img");
+  const click = (selector: string) => act(() => host.querySelector<HTMLButtonElement>(selector)!.click());
+  try {
+    await render(true);
+    expect(main()?.getAttribute("src")).toBe("/preview/one");
+    expect([...host.querySelectorAll(".stage-thumb img")].map(img => img.getAttribute("src"))).toEqual([
+      "/thumb/one", "/thumb/two", "/thumb/gif", "/thumb/svg",
+    ]);
+    expect(host.querySelector(".image-history-item img")?.getAttribute("src")).toBe("/thumb/one");
+    expect(host.querySelector('img[src^="/assets/"]')).toBeNull();
+    act(() => { main()!.dispatchEvent(new Event("error")); });
+    expect(main()?.getAttribute("src")).toBe("/thumb/one");
+    act(() => { main()!.dispatchEvent(new Event("error")); });
+    expect(main()).toBeNull();
+    expect(host.querySelector(".image-preview-trigger svg")).not.toBeNull();
+    click(".image-preview-trigger");
+    expect(host.querySelector(".image-preview-backdrop img")?.getAttribute("src")).toBe("/assets/one");
+    click(".image-preview-close");
+    expect(host.querySelector('img[src^="/assets/"]')).toBeNull();
+    click('[aria-label="结果 3"]');
+    expect(main()).toBeNull();
+    click('[aria-label="结果 4"]');
+    expect(main()?.getAttribute("src")).toBe("/thumb/gif");
+    click('[aria-label="结果 5"]');
+    expect(main()?.getAttribute("src")).toBe("/thumb/svg");
+    click('[aria-label="结果 2"]');
+    expect(main()?.getAttribute("src")).toBe("/preview/two");
+    click(".image-preview-trigger");
+    await render(false);
+    expect(host.querySelector("img[src]")).toBeNull();
+    await render(true);
+    expect(host.querySelector(".image-preview-backdrop")).toBeNull();
+    expect(fetch).not.toHaveBeenCalled();
+  } finally { act(() => root.unmount()); }
+});
+
+it("聊天素材封面只用缩略图，缺失或失败时显示占位，隐藏时卸载图片", async () => {
+  const root = createRoot(document.createElement("div"));
+  const assets = [asset("one", "chat"), { ...asset("two", "chat"), thumbUrl: null }, asset("three", "chat")];
+  const render = (active: boolean) => act(async () => root.render(<WorkspaceSurface view="chat" active={active}>
+    <AssetLibrary assets={assets.map(asset => ({ asset, prompt: "", source: "generate", round: 1 }))}
+      selection={[]} limit={5} chatSelection canModify previewOpen={false} onClose={vi.fn()} onPreview={vi.fn()}
+      onApply={vi.fn()} onUpload={vi.fn()} removableLibraryIds={new Set()} onDeleteAsset={vi.fn()} />
+  </WorkspaceSurface>));
+  const covers = () => [...document.querySelectorAll(".asset-library-cover img")];
+  try {
+    await render(true);
+    expect(covers().map(img => img.getAttribute("src")).sort()).toEqual(["/thumb/one", "/thumb/three"]);
+    act(() => { covers()[0]!.dispatchEvent(new Event("error")); });
+    expect(covers()).toHaveLength(1);
+    expect(document.querySelectorAll(".asset-library-cover svg")).toHaveLength(2);
+    await render(false);
+    expect(covers()).toHaveLength(0);
+  } finally { act(() => root.unmount()); }
+});
+
+it("最近生成菜单的五个操作使用对应图片和来源任务，选图独立", async () => {
   vi.stubGlobal("fetch", vi.fn(async () => new Response(new Blob(["image"]))));
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
   const active = task("active", imageChannel, [asset("active-image", "active")]);
-  const history = task("history-image", imageChannel, [asset("cover", "history-image"), asset("other", "history-image")]);
+  const history = task("history-image", imageChannel, [{ ...asset("cover", "history-image"), title: "海岸清晨" }, asset("other", "history-image")]);
   const failed: Task = { ...task("pending", imageChannel, []), status: "failed" };
   const select = vi.fn();
   const download = vi.spyOn(api, "downloadAsset").mockResolvedValue(true);
+  const clipboardFile = new File(["sample"], "cover.png", { type: "image/png" });
+  const readFile = vi.spyOn(api, "assetAsFile").mockResolvedValue(clipboardFile);
+  const write = vi.fn(async ([item]: { data: { "image/png": Promise<Blob> } }[]) => {
+    expect(await item?.data["image/png"]).toBe(clipboardFile);
+  });
+  const originalClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { write } });
+  vi.stubGlobal("ClipboardItem", class {
+    constructor(readonly data: { "image/png": Promise<Blob> }) {}
+  });
+  const resubmitted = { ...history, id: "retry", status: "queued" } satisfies Task;
+  const retry = vi.spyOn(api, "retry").mockResolvedValue(resubmitted);
+  vi.spyOn(window, "confirm").mockReturnValue(true);
+  const onTask = vi.fn();
+  const onDiagnostics = vi.fn();
+  const onOpenLibrary = vi.fn();
+  const addFromAsset = vi.fn(async (_asset: Asset) => {});
   const noop = () => {};
   const references: ReferenceController = {
-    images: [], reading: false, select: noop, dropFiles: noop, remove: noop, clear: noop, addFromAsset: async () => {},
+    images: [], reading: false, select: noop, dropFiles: noop, remove: noop, clear: noop, addFromAsset,
   };
   try {
     await act(async () => root.render(<ImageResultWorkspace task={active} tasks={[active, history, failed]} references={references}
-      onTask={noop} onSelectTask={select} onToast={noop} onDiagnostics={noop} />));
+      onTask={onTask} onSelectTask={select} onToast={noop} onDiagnostics={onDiagnostics} onOpenLibrary={onOpenLibrary} />));
     const thumbs = host.querySelectorAll<HTMLButtonElement>(".image-history-item");
     const menu = () => document.querySelector(".image-history-context-menu");
+    const menuItems = () => Array.from(menu()?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? []);
+    const labels = ["下载", "复制", "重绘", "诊断", "添加参考图"];
+    const choose = (label: string) => act(async () => menuItems().find((button) => button.textContent === label)!.click());
     const rightClick = (target: Element) => act(() => target.dispatchEvent(
       new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, clientX: 200, clientY: 180 }),
     ));
+    expect(thumbs[0]?.getAttribute("aria-current")).toBe("true");
+    expect(fetch).not.toHaveBeenCalled();
+    expect(readFile).not.toHaveBeenCalled();
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "c", ctrlKey: true })); });
+    expect(readFile).toHaveBeenCalledExactlyOnceWith(active.assets[0]);
+    expect(write).toHaveBeenCalledTimes(1);
+    readFile.mockClear();
+    write.mockClear();
+    const list = host.querySelector(".image-history-list");
+    const toggle = host.querySelector<HTMLButtonElement>(".image-history-toggle")!;
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(host.querySelector(".image-history-heading")).toBeNull();
+    expect(host.querySelector(".image-history-actions")).toBeNull();
     rightClick(thumbs[2]!);
     expect(menu()).toBeNull();
+    act(() => toggle.click());
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(host.querySelector(".image-history-heading")?.textContent).toBe("素材库");
+    expect(host.querySelector(".image-history-list")).toBe(list);
+    expect(thumbs[1]?.querySelector(".image-history-name")?.textContent).toBe("海岸清晨");
+    act(() => host.querySelector<HTMLButtonElement>(".image-history-manage")!.click());
+    expect(onOpenLibrary).toHaveBeenCalledTimes(1);
+    const actions = host.querySelector<HTMLButtonElement>('[aria-label="海岸清晨的图片操作"]')!;
+    act(() => actions.click());
+    expect(actions.getAttribute("aria-expanded")).toBe("true");
+    expect(menuItems().map((button) => button.textContent)).toEqual(labels);
+    act(() => menuItems()[0]?.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "ArrowDown" })));
+    expect(document.activeElement?.textContent).toBe("复制");
+    act(() => document.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Escape" })));
+    expect(actions.getAttribute("aria-expanded")).toBe("false");
     rightClick(thumbs[1]!);
-    expect(menu()?.textContent).toBe("下载");
+    expect(menuItems().map((button) => button.textContent)).toEqual(labels);
     expect(select).not.toHaveBeenCalled();
     act(() => document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })));
     expect(menu()).toBeNull();
     rightClick(thumbs[1]!);
-    await act(async () => menu()?.querySelector<HTMLButtonElement>("button")?.click());
+    await choose("下载");
     expect(menu()).toBeNull();
+    for (const label of labels.slice(1)) {
+      act(() => actions.click());
+      await choose(label);
+      expect(menu()).toBeNull();
+    }
     expect(download).toHaveBeenCalledExactlyOnceWith(history.assets[0]);
+    expect(readFile).toHaveBeenCalledExactlyOnceWith(history.assets[0]);
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(retry).toHaveBeenCalledExactlyOnceWith(history.id);
+    expect(onTask).toHaveBeenCalledExactlyOnceWith(resubmitted);
+    expect(onDiagnostics).toHaveBeenCalledExactlyOnceWith(history);
+    expect(addFromAsset).toHaveBeenCalledExactlyOnceWith(history.assets[0]);
     expect(select).not.toHaveBeenCalled();
+    act(() => toggle.click());
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(host.querySelector(".image-history-list")).toBe(list);
+    expect(host.querySelector(".image-history-actions")).toBeNull();
+    expect(thumbs[0]?.getAttribute("aria-current")).toBe("true");
     act(() => thumbs[1]!.click());
     expect(select).toHaveBeenCalledExactlyOnceWith(history);
+
+    const newer = task("new-image", imageChannel, [asset("new-cover", "new-image")]);
+    await act(async () => root.render(<ImageResultWorkspace task={active} tasks={[newer, active, history, failed]} references={references}
+      onTask={onTask} onSelectTask={select} onToast={noop} onDiagnostics={onDiagnostics} onOpenLibrary={onOpenLibrary} />));
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(host.querySelector('[data-task-id="new-image"]')).not.toBeNull();
   } finally {
     act(() => root.unmount());
     host.remove();
+    if (originalClipboard) Object.defineProperty(navigator, "clipboard", originalClipboard);
+    else Reflect.deleteProperty(navigator, "clipboard");
   }
 });
 
@@ -406,6 +593,15 @@ it("素材画廊的图片菜单使用这张素材及其来源任务", async () =
     await click(host.querySelector<HTMLButtonElement>(".header-actions .filter-tabs button")!);
     await act(async () => { await new Promise(resolve => window.setTimeout(resolve, 10)); });
     const card = host.querySelectorAll(".library-card-wrap")[1]!;
+    expect(card.querySelector("img")?.getAttribute("src")).toBe("/thumb/second");
+    act(() => { card.querySelector("img")!.dispatchEvent(new Event("error")); });
+    expect(card.querySelector("img")).toBeNull();
+    expect(card.querySelector(".library-card-media svg")).not.toBeNull();
+    await click(card.querySelector<HTMLButtonElement>(".library-card")!);
+    expect(host.querySelector(".history-preview > img")?.getAttribute("src")).toBe("/assets/second");
+    expect([...host.querySelectorAll(".history-preview-thumbs img")].map(img => img.getAttribute("src"))).toEqual(["/thumb/first", "/thumb/second"]);
+    await click(host.querySelector<HTMLButtonElement>(".image-preview-close")!);
+    expect(host.querySelector('img[src^="/assets/"]')).toBeNull();
     const trigger = card.querySelector<HTMLButtonElement>(".image-action-trigger")!;
     const shortcuts = [...card.querySelectorAll<HTMLButtonElement>(".image-action-shortcut")];
     expect(trigger.parentElement).toBe(shortcuts[0]?.parentElement);
@@ -430,6 +626,13 @@ it("素材画廊的图片菜单使用这张素材及其来源任务", async () =
     expect(onDiagnostics).toHaveBeenCalledWith(generated);
     expect(retry).toHaveBeenCalledWith(generated.id);
     expect(onImageTask).toHaveBeenCalledWith(resubmitted);
+    await click(host.querySelectorAll<HTMLButtonElement>(".header-actions .filter-tabs button")[1]!);
+    await act(async () => { await new Promise(resolve => window.setTimeout(resolve, 10)); });
+    const record = host.querySelector(".history-thumb")!;
+    expect(record.querySelector("img")?.getAttribute("src")).toBe("/thumb/first");
+    act(() => { record.querySelector("img")!.dispatchEvent(new Event("error")); });
+    expect(record.querySelector("img")).toBeNull();
+    expect(record.querySelector("svg")).not.toBeNull();
   } finally {
     await act(async () => root.unmount());
     host.remove();
@@ -529,20 +732,27 @@ it("切历史与切本次候选互相独立，历史 MJ 操作跟随选中的任
     });
     expect(parameters.open).toBe(false);
     await click('[aria-label="结果 2"]');
-    expect(container.querySelector(".image-preview-trigger img")?.getAttribute("src")).toBe("/assets/two");
+    expect(container.querySelector(".image-preview-trigger img")?.getAttribute("src")).toBe("/thumb/two");
+    await click('[aria-label="展开素材栏"]');
+    await click('[aria-label="收起素材栏"]');
+    expect(prompt()).toBe("正在编辑的提示词");
+    expect(container.querySelector(".image-preview-trigger img")?.getAttribute("src")).toBe("/thumb/two");
     await click('.image-result-stage .image-action-shortcuts [aria-label="下载"]');
     expect(download).toHaveBeenCalledExactlyOnceWith(first.assets[1]);
     await click('.image-result-stage .image-action-shortcuts [aria-label="参考"]');
     expect(addFromAsset).toHaveBeenCalledExactlyOnceWith(first.assets[1]);
     expect(container.querySelector('.image-result-stage [aria-label="图片操作"]')?.getAttribute("aria-expanded")).toBe("false");
 
+    await click('.image-history-item[aria-current="true"]');
+    expect(container.querySelector(".image-preview-trigger img")?.getAttribute("src")).toBe("/thumb/one");
     await click('.image-history-item[aria-label$="历史 mj"]');
+    expect(container.querySelector('.image-history-item[aria-current="true"]')?.getAttribute("aria-label")).toContain("历史 mj");
     expect(prompt()).toBe("正在编辑的提示词");
     expect(container.querySelector(".image-result-candidates")).toBeNull();
     expect(container.querySelectorAll(".image-mj-actions button")).toHaveLength(1);
     await click('.image-mj-actions button[aria-label="放大 U1"]');
     expect(submit).toHaveBeenCalledWith("mj", "MJ::JOB::upsample::1::example", "放大 U1");
-    expect(container.querySelector(".image-preview-trigger img")?.getAttribute("src")).toBe("/assets/large");
+    expect(container.querySelector(".image-preview-trigger img")?.getAttribute("src")).toBe("/thumb/large");
     expect(container.querySelector(".image-mj-actions")).toBeNull();
     await click(".image-submit");
     expect(generate).toHaveBeenCalledWith(expect.objectContaining({
@@ -638,4 +848,33 @@ it("从 @ 面板插入参考图，删除前一张后仍提交正确的图片", a
     act(() => root.unmount());
     container.remove();
   }
+});
+
+it("Banana 3 的输出尺寸和专属开关不影响原 Gemini，两个模型共用 14 种比例", async () => {
+  const channel: Channel = { ...imageChannel, id: "banana", adapterType: "gemini-content", models: ["gemini-nano-banana-3", "gemini-3-pro-image"] };
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const noop = () => {};
+  const render = (model: string) => act(async () => root.render(<GenerateView channels={[channel]} selectedChannelId={channel.id} selectedModel={model}
+    tasks={[]} activeTask={null} references={{ images: [], reading: false, select: noop, dropFiles: noop, remove: noop, clear: noop, addFromAsset: async () => {} }}
+    inpaint={{ mask: null, apply: noop, clear: noop }} onChannelChange={noop} onModelChange={noop} onTask={noop} onSelectTask={noop}
+    onAddChannel={noop} onConfigureChannel={noop} onToast={noop} onDiagnostics={noop} />));
+  function menu(label: string) {
+    const trigger = host.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
+    act(() => trigger.click());
+    const items = Array.from(document.querySelectorAll('[role="option"]'), option => option.textContent);
+    act(() => trigger.click());
+    return items;
+  }
+  try {
+    for (const model of channel.models) {
+      await render(model);
+      const banana = model === channel.models[0];
+      expect(host.querySelector('[aria-label="参考图 0/14"]')).not.toBeNull();
+      expect(menu("宽高比")).toEqual(["自动", "1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9", "1:4", "4:1", "1:8", "8:1"]);
+      expect(menu("输出尺寸")).toEqual(banana ? ["自动", "1K", "2K", "4K", "8K"] : ["自动", "1K", "2K", "4K"]);
+      expect(Boolean(host.querySelector('[aria-label="联网生图"]'))).toBe(banana);
+      if (banana) expect(menu("图层处理")).toEqual(["关闭", "图层拆分", "分层 SVG"]);
+    }
+  } finally { act(() => root.unmount()); host.remove(); }
 });

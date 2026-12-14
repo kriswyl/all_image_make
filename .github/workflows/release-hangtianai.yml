@@ -72,7 +72,7 @@ jobs:
           key: ${{ env.BRAND }}-macos
 
       - name: Install dependencies
-        run: npm ci
+        run: npm ci --include=optional
 
       # APPLE_SIGNING_IDENTITY="-"：没有 Apple 开发者证书时做 ad-hoc 签名，
       # 否则 Apple Silicon 上未签名的 .app 会被系统直接判定为已损坏。
@@ -114,7 +114,7 @@ jobs:
           key: ${{ env.BRAND }}
 
       - name: Install dependencies
-        run: npm ci
+        run: npm ci --include=optional
 
       # 私钥一旦丢失就再也无法给已安装用户推送更新，所以它只存在两处：
       # 本机 %USERPROFILE%\.tauri\hangtianai-updater.key 与仓库 Secret。

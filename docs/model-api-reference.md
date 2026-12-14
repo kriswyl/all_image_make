@@ -203,8 +203,8 @@
 - `inlineData` 在前、`text` 在后；裸 base64（无 `data:` 前缀）。
 - 有 `negativePrompt` 时拼进 text：`"<prompt>\n\nNegative prompt: <...>"`（:662）。
 - `generationConfig` 构造见 :157-179；`imageSize` 缺省由 TaskRunner 补 `"2K"`（tasks.ts:66-74），缺失会触发上游 400 `Unsupported resolution`。
-- 参数矩阵只认 `imageSize`/`aspectRatio`，负面词会被记入 `ignoredFields` 诊断但仍拼进 text。
-- **参考图额度**：gemini-3.1-flash-image / -lite-image / 3-pro-image / nano-banana-2.1 为 14 张，其它 8 张（`-preview` 后缀归一化匹配）。
+- Nano Banana 3 / 3-c 另支持 8K、透明背景、联网及拆层，详见 [Gemini 生图](gemini-image-api.md)。负面词会被记入 `ignoredFields` 诊断但仍拼进 text。
+- **参考图额度**：gemini-nano-banana-3 / gemini-nano-banana-3-c，以及 gemini-3.1-flash-image / -lite-image / gemini-3-pro-image / nano-banana-2.1 为 14 张；其它 Gemini 图像型号默认 8 张（`-preview` 后缀按型号规则匹配）。
 - 响应：`inlineData.data` 裸 base64 由父键 `data` 识别；落盘时按字节头二次校正真实 MIME（inlineData 常把 JPEG 误标成 PNG）。
 
 ---

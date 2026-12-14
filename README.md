@@ -17,7 +17,7 @@ ChatCanvas 是一个集成 **AI 助手、文档处理和无限画布** 的本地
 ### 生图
 
 - OpenAI Images、OpenAI Chat Image、Gemini Content、Generic JSON 和 Midjourney 五种适配器
-- 文生图与最多 8 张参考图图生图，支持 PNG、JPEG、WebP（单张最大 10 MB）
+- 文生图与参考图图生图：应用默认最多 8 张；已识别的 Gemini 图像型号最多 14 张、GPT Image 2 系列最多 16 张。单张参考图最大 20 MiB；普通结果图最多 30 MiB，Banana 3 / 3-c 的 8K 结果最多 100 MiB。
 - 参考图可以点击选择，也可以直接把图片文件拖到上传区
 - 选中参考图后，OpenAI Images 自动从 `/v1/images/generations` 切换到 `/v1/images/edits` 并改发 multipart
 - **Midjourney**：有参考图自动走图生图接口，否则走 `mj_imagine`；`mj_edits` 不再作为可选模型展示。参数面板可以直接选画面比例、模型版本和排除内容（对应 `--ar` / `--v` / `--no`）。结果四宫格下方只显示能直接执行的放大/变体/重绘按钮，全部中文，**生图工作台和对话创作里都能点**，点一下提交后续动作并继续轮询
@@ -253,7 +253,7 @@ VECTORENGINE_API_KEY=replace-me
 生成页会按适配器显示对应参数，不会维护渠道能力矩阵：
 
 - **OpenAI Images**：常用尺寸与自定义宽高、质量、背景、输出格式、数量、内容审核、风格、响应格式、流式输出
-- **Gemini Content**：宽高比、输出尺寸（1K/2K/4K）、候选数量、温度、Top P、Top K、最大输出 Token、响应模态、Seed
+- **Gemini Content**：Gemini 生图提供 14 种宽高比；常规型号输出 1K/2K/4K，Nano Banana 3 / 3-c 另支持 8K、透明背景、联网搜索、图层拆分及分层 SVG。候选数量、温度、Top P、Top K、最大输出 Token、响应模态、Seed 等参数依型号显示。
 - **视频**：生成模式、时长、分辨率、宽高比、参考图、Seed、水印、音频；万相另有提示词智能改写
 - **生成超时**：所有适配器通用，10 秒到 30 分钟，默认 3 分钟，保存在本机
 - **高级 JSON**：透传协议或中转站专属字段，优先级高于可见控件

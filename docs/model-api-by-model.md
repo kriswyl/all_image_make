@@ -131,9 +131,12 @@
 - **参考图额度**：14 张，单张 ≤20 MiB。
 - **响应**：`candidates[].content.parts[].inlineData.data`（裸 base64），落盘时按字节头二次校正 MIME。
 
-## gemini-3.1-flash-image-preview / gemini-3.1-flash-lite-image / gemini-3-pro-image / gemini-3-pro-image-preview / gemini-nano-banana-2.1 / gemini-nano-banana-2.1-preview
+## gemini-3.1-flash-image-preview / gemini-3.1-flash-lite-image / gemini-3-pro-image / gemini-3-pro-image-preview / gemini-nano-banana-2.1 / gemini-nano-banana-2.1-preview / gemini-nano-banana-3 / gemini-nano-banana-3-c
 
-- 同 `gemini-3.1-flash-image`，仅 URL 路径和请求体中的 `model` 名不同（`-preview` 后缀模型在参考图额度匹配时会归一化）。请求体字段、参考图编码（裸 base64 inlineData）、响应解析完全一致。
+- 普通 Gemini 型号同 `gemini-3.1-flash-image`；Nano Banana 3 / 3-c 另支持 8K 文生图、透明背景、联网搜索、图层拆分提示词及分层 SVG（SVG 示例 1K/2K）。
+- Gemini 生图比例菜单提供 14 种比例；具体型号 / 中转渠道是否接受各档位以实际响应为准。
+- 参考图额度按型号：Nano Banana 3 / 3-c 与已识别的 Gemini 3 图像型号最多 14 张，其它默认 8 张；单张输入 ≤20 MiB。
+- 输出文件限制与参考输入限制是两回事：普通图片结果最多 30 MiB；Nano Banana 3 的 8K 输出最多 100 MiB。
 
 ## mj_imagine
 

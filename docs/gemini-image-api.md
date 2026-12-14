@@ -3,7 +3,8 @@
 
 
 > - 模型 ID：`gemini-3.1-flash-image` / `gemini-3.1-flash-image-preview` / `gemini-3.1-flash-lite-image` /
->   `gemini-3-pro-image` / `gemini-3-pro-image-preview` / `gemini-nano-banana-2.1` / `gemini-nano-banana-2.1-preview`
+>   `gemini-3-pro-image` / `gemini-3-pro-image-preview` / `gemini-nano-banana-2.1` / `gemini-nano-banana-2.1-preview` /
+>   `gemini-nano-banana-3` / `gemini-nano-banana-3-c`
 > - 适配器：`gemini-content`
 > - 内置渠道：`tiantoken-gemini`「词元流墟-gemini生图」
 > - Base URL：`https://api.tiantoken.com`
@@ -51,7 +52,7 @@
     "responseModalities": ["IMAGE"],
     "imageConfig": {
       "aspectRatio": "16:9",   // auto 时省略
-      "imageSize": "2K"        // 1K / 2K / 4K，漏了会被上游 400
+      "imageSize": "2K"        // 常规 Gemini 1K / 2K / 4K；Nano Banana 3 另支持 8K
     }
   }
 }
@@ -72,8 +73,8 @@
 
 | 字段                                  | 类型      | 取值 / 默认                          | 备注                                        |
 | ----------------------------------- | ------- | -------------------------------- | ----------------------------------------- |
-| `imageConfig.imageSize`             | string  | `1K` / `2K` / `4K`，**默认 `2K`**    | 缺省会触发上游 400 `Unsupported resolution`；大小写敏感 |
-| `imageConfig.aspectRatio`           | string  | `1:1` `2:3` `3:2` `3:4` `4:3` `4:5` `5:4` `9:16` `16:9` | `auto` 时字段省略；21:9 在老模型上可能被拒 |
+| `imageConfig.imageSize`             | string  | 常规 Gemini `1K` / `2K` / `4K`，默认 `2K`；Nano Banana 3 另支持 `8K` | 普通 8K 文生图只传 `imageSize: "8K"`，不是 `task: "UPSCALE"`；超分是另一任务 |
+| `imageConfig.aspectRatio`           | string  | `1:1` `2:3` `3:2` `3:4` `4:3` `4:5` `5:4` `9:16` `16:9` `21:9` `1:4` `4:1` `1:8` `8:1` | Gemini 生图界面提供这些比例；`auto` 时字段省略 |
 | `generationConfig.candidateCount`   | number  | = 生成数量                           | —                                         |
 | `generationConfig.responseModalities` | string[] | `["IMAGE"]`（默认）/ `["TEXT","IMAGE"]` | 只要图时保持 `["IMAGE"]`                       |
 | `generationConfig.seed`             | number  | 可选                               | 复现用                                       |
@@ -86,7 +87,7 @@
 
 ### 3.3 负面提示词没有专用字段
 
-Gemini 只认 `imageSize` 和宽高比（`src/shared/channel-fields.ts:58-59`）。负面词会被：
+Gemini 基础尺寸参数使用 `imageSize` 和 `aspectRatio`，Banana 3 专属参数见 §8。负面词会被：
 
 1. 拼到正文末尾：`"<prompt>\n\nNegative prompt: <...>"`（`adapters.ts:672`）；
 2. 同时在诊断里记进 `ignoredFields`（「负面提示词」）—— 意思是「这个渠道没有对应参数」，
@@ -98,7 +99,7 @@ Gemini 只认 `imageSize` 和宽高比（`src/shared/channel-fields.ts:58-59`）
 
 | 项      | 规则                                                                     |
 | ------ | ---------------------------------------------------------------------- |
-| 张数上限   | `gemini-3.1-flash-image` / `-lite-image` / `gemini-3-pro-image` / `gemini-nano-banana-2.1`：**14 张**；其它模型默认 **8 张**（`-preview` 后缀会归一化匹配） |
+| 张数上限   | Gemini Nano Banana 3 / 3-c，以及 Gemini 3.1 Flash Image / Flash Lite Image / 3 Pro Image / Nano Banana 2.1：**14 张**；其它模型默认 **8 张**（`-preview` 后缀按型号规则匹配） |
 | 单张体积   | ≤ 20 MiB（`MAX_REFERENCE_IMAGE_BYTES`）                                     |
 | 传法     | `inlineData` + 裸 base64，**一张一个 part**，排在最前面                              |
 | 蒙版     | **不支持**                                                                |
@@ -174,11 +175,11 @@ curl -s -X POST "$BASE/v1beta/models/$MODEL:generateContent" \
 
 | 症状                                    | 真正原因                                                       | 修法                                          |
 | ------------------------------------- | ---------------------------------------------------------- | ------------------------------------------- |
-| `400 Unsupported resolution`          | 没传 `imageConfig.imageSize`（只有 1K / 2K / 4K 三档，大小写敏感）          | 显式传 `"2K"`；工作台/Agent 已自动兜底 2K                |
+| `imageSize` 被上游拒绝 | `imageSize` 档位对当前模型不可用 | 普通模型用 1K / 2K / 4K；Nano Banana 3 文生图可用 8K。分层 SVG 使用 `task: "SVG_LAYERING"`，文档示例为 1K / 2K |
 | `400` 提到 aspectRatio                  | 选了模型不认的档位（如老模型的 21:9）                                      | 换 `16:9` / `1:1` 等常用档位                       |
 | 参考图里的人物/风格完全没被用上                      | `inlineData.data` 带了 `data:` 前缀，或 MIME 写错（把 JPEG 标成 PNG）    | 传裸 base64 + 真实 MIME                         |
 | 负面词没效果                                | Gemini 没有负面词字段，只能拼进正文                                       | 写进 prompt，别指望独立字段                            |
-| 返回 200 但只有文字没有图                        | `responseModalities` 不是 `["IMAGE"]`（例如 `["TEXT"]`）             | 保持 `["IMAGE"]`                             |
+| 返回 200 但没有图 | `responseModalities` 未包含 `IMAGE` | 至少传 `["TEXT","IMAGE"]` 或 `["IMAGE"]`；分层和搜索可能同时返回文字 |
 | 参考图超过 14 张报错                          | 额度按模型：14 / 8                                              | 减到额度内或换模型                                    |
 | 落盘的图打不开 / 扩展名不对                       | 上游把 JPEG 标成 `image/png`                                     | 已按字节头校正；自己拼接口时要自己做这一步                        |
 | 上游报「参考图格式与内容不匹配」                      | 声明的 `mimeType` 和真实字节不符                                     | 用 `detectImageMime` 那类字节头判断后再填             |
@@ -188,13 +189,13 @@ curl -s -X POST "$BASE/v1beta/models/$MODEL:generateContent" \
 
 ## 8. 限额与注意事项
 
-- `imageSize` 只有 **1K / 2K / 4K**，默认 **2K**；`aspectRatio` 见 §3.2。
-- 参考图：**14 张**（3.1-flash-image / lite / 3-pro-image / nano-banana-2.1）或 **8 张**（其它），单张 ≤20 MiB；不支持蒙版。
-- 提示词上限 20000 字符（路由 zod）；`raw` 高级 JSON ≤64 KB。
-- 同步接口，没有任务 ID，也没有轮询；失败重试前先看诊断里的 `ignored` 与上游响应。
-- 三个模型族（flash / lite / pro / nano-banana）的画质与档位支持不一样，报错时先降到 `2K` + `1:1` 复测。
+- `imageSize` 常规档位为 **1K / 2K / 4K**，默认 **2K**；Nano Banana 3 / 3-c 生图另支持 **8K**。`8K` 是输出分辨率，不是 `UPSCALE`。
+- Gemini 生图比例见 §3.2；界面共享 14 种比例档位。上游实际可用取决于具体型号和渠道。
+- 参考图：Nano Banana 3 / 3-c、Gemini 3.1 Flash Image / Flash Lite Image / 3 Pro Image / Nano Banana 2.1 为 **14 张**，其它模型 **8 张**；单张输入 ≤20 MiB。不支持蒙版。
+- Nano Banana 3 专属参数：透明背景、联网（顶层 `tools: [{"googleSearch":{}}]`）、图层拆分提示词和分层 SVG（`imageConfig.task: "SVG_LAYERING"`）。SVG 示例使用 1K / 2K；接口实测返回可包含独立 SVG 与 PNG 预览，也可能先有 `toolCall` / `toolResponse` parts。
+- 生成产物与参考输入分别限额：普通图片结果最多 **30 MiB**；Nano Banana 3 / 3-c 的 **8K** 结果最多 **100 MiB**。参考图片仍按单张 ≤20 MiB 校验。
 
----
+- 提示词上限 20000 字符，高级 JSON ≤64 KB。同步生成无可续查的上游任务 ID，重新提交可能再次计费。
 
 ## 9. 代码落点
 
@@ -203,7 +204,7 @@ curl -s -X POST "$BASE/v1beta/models/$MODEL:generateContent" \
 | `src/server/adapters.ts:671-680`         | `contents` / `parts` 组装、负面词拼接                    |
 | `src/server/adapters.ts:157-179`         | `geminiGenerationConfig()`：`generationConfig` 与 `imageConfig` |
 | `src/shared/adapter-endpoints.ts:15`     | 默认提交路径 `{model}:generateContent`                  |
-| `src/shared/channel-fields.ts:58-59`     | 只认 `imageSize` / `aspectRatio`                   |
+| `src/shared/channel-fields.ts:58-59`     | 基础尺寸字段 `imageSize` / `aspectRatio`                   |
 | `src/shared/image-reference-limits.ts:11-13` | 参考图额度 14 / 8                              |
 | `src/server/tasks.ts:75-80`              | `resolveImageSize()`：`imageSize` 缺省兜到 2K         |
 | `src/server/vision.ts`                   | 字节头识别真实 MIME、参考图重编码                              |

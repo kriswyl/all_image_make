@@ -1,3 +1,4 @@
+import type { BananaOptions } from "./gemini-image.js";
 import type { TaskInputSnapshot } from "./video-snapshot.js";
 import type { SunoTaskMeta } from "./suno.js";
 // 参数核对结果（需求.md 问题 1）的类型住在 agent-types 里，因为 Agent 卡片先用到它。
@@ -7,7 +8,8 @@ import type { MidjourneyMeta } from "./midjourney.js";
 import type { ImageOutputFormat } from "./image-formats.js";
 import { taskKindOf as taskKindOfFromKinds } from "./kinds.js";
 import { MAX_IMAGE_GENERATION_REFERENCES } from "./image-reference-limits.js";
-import type { SeedreamTaskMeta } from "./seedream.js";
+import type { SeedreamOptions, SeedreamTaskMeta } from "./seedream.js";
+import type { ImageComplexity } from "./gpt-image-parameters.js";
 
 export {
   AUDIO_ADAPTER_TYPES,
@@ -39,6 +41,7 @@ export type AdapterType =
   | "generic-json"
   | "wan-video"
   | "grok-video"
+  | "gemini-omni-video"
   | "seedance-video"
   | "kling-video"
   | "minimax-video"
@@ -303,6 +306,9 @@ export interface GenerationInput {
   aspectRatio?: string;
   count?: number;
   quality?: string;
+  complexity?: ImageComplexity | null;
+  bananaOptions?: BananaOptions;
+  seedreamOptions?: SeedreamOptions;
   outputFormat?: ImageOutputFormat;
   background?: "auto" | "opaque" | "transparent";
   moderation?: "auto" | "low";
@@ -398,11 +404,13 @@ export interface Asset {
    * 服务端按需生成，生成失败会 404，前端要 `onError` 回落到 `url`。
    */
   thumbUrl?: string | null;
+  previewUrl?: string | null;
   /** Video/audio duration in seconds (null for images) */
   duration?: number | null;
   /** 音乐产物的歌名 / 歌词 / 曲风 / Suno custom_id（图片/视频为 null） */
   title?: string | null;
   lyrics?: string | null;
+  timedLyrics?: import("./lyrics-timing.js").TimedLyrics | null;
   tags?: string | null;
   remoteClipId?: string | null;
   createdAt: string;

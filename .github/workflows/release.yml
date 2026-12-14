@@ -68,7 +68,16 @@ jobs:
           key: ${{ matrix.target }}
 
       - name: Install dependencies
-        run: npm ci
+        run: npm ci --include=optional
+
+      # prepare-tauri 在构建期间必须用目标 sidecar 完成 Sharp 转换。
+      - name: Ensure Rosetta for Intel Sharp smoke test
+        if: matrix.arch == 'x64'
+        run: |
+          if ! arch -x86_64 /usr/bin/true; then
+            sudo softwareupdate --install-rosetta --agree-to-license
+            arch -x86_64 /usr/bin/true
+          fi
 
       # APPLE_SIGNING_IDENTITY="-"：无 Apple 开发者证书时做 ad-hoc 签名，
       # Apple Silicon 上未签名的 .app 会被系统判定为已损坏而无法启动
@@ -80,13 +89,6 @@ jobs:
         run: node scripts/brand.mjs tauri build --target "$TARGET" --bundles dmg --config '{"bundle":{"createUpdaterArtifacts":false}}'
         env:
           APPLE_SIGNING_IDENTITY: "-"
-
-      # x64 的冒烟测试要在 arm64 runner 上跑 Intel 二进制，需要 Rosetta 2。
-      # GitHub 的 arm64 镜像默认装好了，这里只是兜底：装不上就跳过，不让它把
-      # arm64 的产物一起拖失败。
-      - name: Ensure Rosetta for x64 smoke test
-        if: matrix.arch == 'x64'
-        run: sudo softwareupdate --install-rosetta --agree-to-license || echo "::warning::Rosetta 不可用，跳过 x64 冒烟测试"
 
       # 打印 .app/.dmg 实际布局，动态解析 .app 路径供后续步骤使用。
       # tauri v2 在 macOS 上把 sidecar 命名为不带 triple 的 node。
@@ -225,7 +227,7 @@ jobs:
           workspaces: src-tauri
 
       - name: Install dependencies
-        run: npm ci
+        run: npm ci --include=optional
 
       # 私钥丢了就再也无法给已装用户推送更新，所以它只存在两处：
       # 本机 %USERPROFILE%\.tauri\chatcanvas-updater.key，以及这个仓库 secret。

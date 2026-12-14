@@ -1,3 +1,4 @@
+import { BANANA_3_MODELS } from "./banana-models.js";
 import { SEEDREAM_ADAPTER, SEEDREAM_MODELS, SEEDREAM_REFERENCE_LIMIT } from "./seedream.js";
 
 export const DEFAULT_IMAGE_REFERENCE_LIMIT = 8;
@@ -9,7 +10,7 @@ const imageReferenceFamilies = [
     "gpt-image-2.6-sunburst", "gpt-image-2.6-flare",
   ] },
   { adapter: "gemini-content", max: 14, models: [
-    "gemini-3.1-flash-image", "gemini-3.1-flash-lite-image", "gemini-3-pro-image", "gemini-nano-banana-2.1",
+    "gemini-3.1-flash-image", "gemini-3.1-flash-lite-image", "gemini-3-pro-image", "gemini-nano-banana-2.1", ...BANANA_3_MODELS,
   ] },
 ] as const;
 

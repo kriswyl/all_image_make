@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { smokeSharp, validateSharp, withRuntimeDependencies } from "./tauri-sharp.mjs";
 
 const projectDir = process.cwd();
 const serverSource = path.join(projectDir, "dist", "server");
@@ -145,7 +146,7 @@ function longestRelativePath(dir) {
 }
 
 const declaredDependencies = new Set(Object.keys(JSON.parse(fs.readFileSync(packageJsonPath, "utf8")).dependencies || {}));
-const serverDependencies = [...new Set([...collectBareSpecifiers(serverSource)].map(packageNameOf))].sort();
+const serverDependencies = [...new Set(["sharp", ...[...collectBareSpecifiers(serverSource)].map(packageNameOf)])].sort();
 for (const name of serverDependencies) {
   if (!declaredDependencies.has(name)) {
     throw new Error(`服务端引用了 ${name}，但 package.json 的 dependencies 里没有它——先 npm install ${name}，再重新打包`);
@@ -197,27 +198,29 @@ while (pendingPackages.length > 0) {
   }
 }
 
-for (const relativePath of productionPackages) {
-  const source = path.join(projectDir, relativePath);
-  if (!fs.existsSync(source)) {
-    // 直接依赖缺席是硬错误：少一份就是安装包启动即崩。
-    // 传递依赖可能只是本平台没装的 optionalDependencies，跳过但要留个话。
-    if (serverDependencies.includes(relativePath.slice("node_modules/".length))) {
-      throw new Error(`${relativePath} 在 package-lock.json 里但本地没安装——先 npm install，再重新打包`);
+withRuntimeDependencies(projectDir, wanted, (runtimeDir) => {
+  validateSharp(runtimeDir, wanted, lockedPackages);
+  for (const relativePath of productionPackages) {
+    const source = path.join(runtimeDir, relativePath);
+    if (!fs.existsSync(source)) {
+      if (serverDependencies.includes(relativePath.slice("node_modules/".length))) {
+        throw new Error(`${relativePath} 在 package-lock.json 里但运行时未安装`);
+      }
+      console.warn(`跳过未安装的可选依赖 ${relativePath}`);
+      continue;
     }
-    console.warn(`跳过未安装的可选依赖 ${relativePath}`);
-    continue;
+    if (!packageSupportsTarget(source)) {
+      console.log(`跳过与 ${targetTriple} 不匹配的原生依赖 ${relativePath}`);
+      continue;
+    }
+    const target = path.join(serverTarget, relativePath);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.cpSync(source, target, { recursive: true });
   }
-  const target = path.join(serverTarget, relativePath);
-  if (!packageSupportsTarget(source)) {
-    console.log(`跳过与 ${targetTriple} 不匹配的原生依赖 ${relativePath}`);
-    continue;
-  }
-  fs.mkdirSync(path.dirname(target), { recursive: true });
-  fs.cpSync(source, target, { recursive: true });
-}
+});
 
 pruneNonRuntimeFiles(serverTarget);
+validateSharp(serverTarget, wanted, lockedPackages);
 
 /**
  * Tauri 把 `src-tauri/resources` 拷到 `target/release/resources` 时是**增量**的：
@@ -301,6 +304,7 @@ if (explicitNode) {
 fs.copyFileSync(nodeSource, nodeTarget);
 // macOS 要求 sidecar 二进制带可执行位，否则打进 .app 后无法启动
 if (process.platform !== "win32") fs.chmodSync(nodeTarget, 0o755);
+smokeSharp(serverTarget, nodeTarget, wanted);
 
 console.log(
   `Prepared Tauri server resources with ${productionPackages.size} production packages and ${path.basename(nodeTarget)}`,

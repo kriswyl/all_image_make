@@ -1,3 +1,5 @@
+import { seedreamLayerImages } from "./seedream-result.js";
+import { supportsBanana3 } from "../shared/gemini-image.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 import crypto from "node:crypto";
@@ -11,8 +13,14 @@ import { audioExtensionForMime, extensionForMime, videoExtensionForMime, wavDura
 import { detectImageMime, writeThumbnail } from "./vision.js";
 
 const MAX_IMAGE_BYTES = 30 * 1024 * 1024;
+const MAX_BANANA3_8K_IMAGE_BYTES = 100 * 1024 * 1024;
 const MAX_VIDEO_BYTES = 200 * 1024 * 1024;
 const MAX_AUDIO_BYTES = 100 * 1024 * 1024;
+
+export function imageOutputLimit(channel: Pick<DbChannel, "adapterType">, model: string, imageSize?: string) {
+  return supportsBanana3(channel.adapterType, model) && imageSize === "8K"
+    ? MAX_BANANA3_8K_IMAGE_BYTES : MAX_IMAGE_BYTES;
+}
 
 export class TaskOutputFiles {
   constructor(
@@ -20,7 +28,7 @@ export class TaskOutputFiles {
     private readonly sessionKeys: Pick<KeyStore, "get">,
   ) {}
 
-  async saveSynchronous(taskId: string, payload: unknown, channel: DbChannel, prompt: string) {
+  async saveSynchronous(taskId: string, payload: unknown, channel: DbChannel, prompt: string, seedreamLayers = false, outputLimit?: { model: string; imageSize?: string }) {
     // 同步音频：Gemini TTS 把 WAV 以 base64 内联在 generateContent 响应里
     const audioCandidates = extractAudioCandidates(payload);
     if (audioCandidates.length) {
@@ -33,9 +41,9 @@ export class TaskOutputFiles {
     }
 
     // Sync response: extract images immediately
-    const images = extractImageCandidates(payload);
+    const images = seedreamLayers ? seedreamLayerImages(payload) : extractImageCandidates(payload);
     if (images.length) {
-      await this.saveImages(taskId, images, channel);
+      await this.saveImages(taskId, images, channel, seedreamLayers, outputLimit);
       return;
     }
 
@@ -48,13 +56,13 @@ export class TaskOutputFiles {
    * 视频走 `saveVideos`，音乐/配音走 `saveAudios`。把分派放在这里，
    * 轮询器不用知道「视频怎么下载、音频怎么下载」。
    */
-  async saveResults(taskId: string, results: AsyncResult[], channel: DbChannel, audioOffset = 0) {
+  async saveResults(taskId: string, results: AsyncResult[], channel: DbChannel, audioOffset = 0, outputLimit?: { model: string; imageSize?: string }) {
     const videos = results.filter((item) => item.kind === "video");
     const audios = results.filter((item) => item.kind === "audio");
     const images = results.filter((item) => item.kind === "image");
     if (videos.length) await this.saveVideos(taskId, videos, channel);
     if (audios.length) await this.saveAudios(taskId, audios, channel, audioOffset);
-    if (images.length) await this.saveImages(taskId, images.map((item) => ({ url: item.url, mimeType: item.mimeType })), channel);
+    if (images.length) await this.saveImages(taskId, images.map((item) => ({ url: item.url, mimeType: item.mimeType })), channel, false, outputLimit);
     if (!videos.length && !audios.length && !images.length) {
       throw new AppError("RESPONSE_PARSE_FAILED", "暂不支持保存这种产物", 502);
     }
@@ -129,6 +137,7 @@ export class TaskOutputFiles {
         relativePath: fileName, baseDir, sha256, duration, thumbPath,
         title: audio.title,
         lyrics: audio.lyrics,
+        timedLyrics: audio.timedLyrics,
         tags: audio.tags,
         remoteClipId: audio.remoteClipId,
       });
@@ -178,14 +187,15 @@ export class TaskOutputFiles {
   }
 
 
-  private async saveImages(taskId: string, images: ImageCandidate[], channel: DbChannel) {
+  private async saveImages(taskId: string, images: ImageCandidate[], channel: DbChannel, seedreamLayers = false, outputLimit?: { model: string; imageSize?: string }) {
     const baseDir = this.db.assetsDir;
+    const maxImageBytes = imageOutputLimit(channel, outputLimit?.model ?? "", outputLimit?.imageSize);
     let saved = 0;
     // 部分中转会把同一张图同时放在 base64 与 URL 等多个位置，按字节内容去重避免落盘重复图片
     const seenHashes = new Set<string>();
-    for (const image of images.slice(0, 8)) {
-      const resolved = await this.resolveImage(image, channel);
-      if (resolved.bytes.length > MAX_IMAGE_BYTES) throw new AppError("ASSET_TOO_LARGE", "图片超过 30 MB 限制", 502);
+    for (const image of seedreamLayers ? images : images.slice(0, 8)) {
+      const resolved = await this.resolveImage(image, channel, maxImageBytes);
+      if (resolved.bytes.length > maxImageBytes) throw new AppError("ASSET_TOO_LARGE", `图片超过 ${Math.floor(maxImageBytes / 1024 / 1024)} MB 限制`, 502);
       /*
        * 以字节头为准。Gemini 的 inlineData 经常把 JPEG 标成 image/png，
        * 之前按声明存成 .png 后，再把这张图当参考图发出去就会被
@@ -194,7 +204,7 @@ export class TaskOutputFiles {
       const mimeType = detectImageMime(resolved.bytes) ?? resolved.mimeType;
       if (!mimeType.startsWith("image/")) throw new AppError("ASSET_INVALID", "响应内容不是图片", 502);
       const sha256 = crypto.createHash("sha256").update(resolved.bytes).digest("hex");
-      if (seenHashes.has(sha256)) continue;
+      if (!seedreamLayers && seenHashes.has(sha256)) continue;
       seenHashes.add(sha256);
       const extension = extensionForMime(mimeType);
       const id = crypto.randomUUID();
@@ -203,10 +213,9 @@ export class TaskOutputFiles {
       await fs.writeFile(absolutePath, resolved.bytes);
       // 缩略图在这里就生成好（§11.4）：Agent 续跑时马上要拿它喂大脑和画布徽章，
       // 「用的时候再缩」会让每一轮都白等一次解码。失败不抛异常，静默留空
-      const thumbPath = await writeThumbnail(this.db, id, resolved.bytes);
       this.db.insertAsset({
         id, taskId, fileName, mimeType, byteSize: resolved.bytes.length,
-        relativePath: fileName, baseDir, sha256, thumbPath,
+        relativePath: fileName, baseDir, sha256,
       });
       saved += 1;
     }
@@ -243,7 +252,7 @@ export class TaskOutputFiles {
     return headers;
   }
 
-  private async resolveImage(image: ImageCandidate, channel: DbChannel) {
+  private async resolveImage(image: ImageCandidate, channel: DbChannel, maxImageBytes = MAX_IMAGE_BYTES) {
     if (image.base64) {
       const clean = image.base64.replace(/^data:image\/[^;]+;base64,/, "").replace(/\s/g, "");
       return { bytes: Buffer.from(clean, "base64"), mimeType: image.mimeType ?? "image/png" };
@@ -254,7 +263,7 @@ export class TaskOutputFiles {
       const response = await safeFetch(image.url, { method: "GET", headers }, { allowPrivateNetwork: channel.allowPrivateNetwork });
       if (!response.ok) throw new AppError("ASSET_DOWNLOAD_FAILED", `图片下载失败：HTTP ${response.status}`, 502);
       const contentLength = Number(response.headers.get("content-length") ?? 0);
-      if (contentLength > MAX_IMAGE_BYTES) throw new AppError("ASSET_TOO_LARGE", "图片超过 30 MB 限制", 502);
+      if (contentLength > maxImageBytes) throw new AppError("ASSET_TOO_LARGE", `图片超过 ${Math.floor(maxImageBytes / 1024 / 1024)} MB 限制`, 502);
       const mimeType = (response.headers.get("content-type") ?? "application/octet-stream").split(";")[0];
       return { bytes: Buffer.from(await response.arrayBuffer()), mimeType };
     } catch (error) {

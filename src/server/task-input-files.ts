@@ -9,6 +9,8 @@ import { audioExtension, extensionForMime, matchesImageSignature } from "./task-
 import { assertVideoModeRequest } from "./video-mode-guard.js";
 import { MINIMAX_REFERENCE_LIMITS } from "../shared/video-capabilities.js";
 import { referenceMediaLimits, videoInputFields, videoModeSpec } from "../shared/video-modes.js";
+import { decodeRasterImage } from "./vision.js";
+import { isSeedream55, SEEDREAM_ADAPTER, seedreamOptionsError } from "../shared/seedream.js";
 import { imageReferenceCountError, imageReferenceLimit } from "../shared/image-reference-limits.js";
 import { isImageAdapter } from "../shared/kinds.js";
 import { restoreInlineVideoImages, storeInlineVideoImages, type StoredVideoMediaFields } from "./task-video-images.js";
@@ -70,9 +72,23 @@ export class TaskInputFiles {
     }));
     const imageError = isImageAdapter(channel.adapterType)
       ? imageReferenceCountError(channel.adapterType, input.model, sources.length)
+      : channel.adapterType === "gemini-omni-video" && sources.length > 1
+        ? "Gemini Omni 只接受一张首帧图片"
       : channel.adapterType !== "grok-video" && sources.length > MAX_REFERENCE_IMAGES
         ? `参考图最多上传 ${MAX_REFERENCE_IMAGES} 张` : undefined;
     if (imageError) throw new AppError("REFERENCE_IMAGE_LIMIT", imageError, 400);
+    if (channel.adapterType === SEEDREAM_ADAPTER) {
+      const options = input.seedreamOptions;
+      const problem = seedreamOptionsError(input.model, options, sources.length);
+      if (problem) throw new AppError("INVALID_INPUT", problem, 400);
+      if (!isSeedream55(input.model) && options?.background === "transparent") {
+        const image = sources[0];
+        if (!image) throw new AppError("INVALID_INPUT", "透明背景请使用 PNG 图片上传兼容入口", 400);
+        const png = image.mimeType === "image/png" && image.bytes.length <= MAX_REFERENCE_IMAGE_BYTES && matchesImageSignature(image.bytes, "image/png");
+        const hasTransparency = png && (await decodeRasterImage(image.bytes))?.hasAlpha();
+        if (!hasTransparency) throw new AppError("INVALID_INPUT", "透明背景需要一张含透明像素的 PNG 参考图", 400);
+      }
+    }
     /**
      * 蒙版可以来自 multipart 上传，也可以来自重试时 hydrate 回 base64 的 `input.maskImage`。
      * 校验放在落盘之前：非法蒙版不该留下已经写好的参考图文件。

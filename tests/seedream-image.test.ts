@@ -19,8 +19,74 @@ it("豆包使用官方清晰度与尺寸边界", () => {
   for (const size of ["4K", "512x512", "2600x2000", "16000x64"]) {
     expect(() => seedreamSize({ size })).toThrow();
   }
+  expect(seedreamSize({ model: SEEDREAM_MODELS[0], size: "3840x2160" })).toBe("3840x2160");
+  expect(seedreamSize({ model: SEEDREAM_MODELS[0], seedreamOptions: { layerDecomposition: true } })).toBe("auto");
+  expect(() => seedreamSize({ model: SEEDREAM_MODELS[0], size: "2048x2048", seedreamOptions: { layerDecomposition: true } })).toThrow("图层分解尺寸");
   for (const model of [...SEEDREAM_MODELS, "doubao-seedream-5-5-261028"]) {
     expect(imageReferenceLimit(SEEDREAM_ADAPTER, model).max).toBe(10);
+  }
+});
+
+it("5.5 支持文生透明图和普通参考图，保存完整拆层结果与 OCR；5.0 Pro 校验透明像素", async () => {
+  const opaque = await new Jimp({ width: 32, height: 32, color: 0x4477aaff }).getBuffer(JimpMime.png);
+  const alpha = await new Jimp({ width: 32, height: 32, color: 0x4477aa00 }).getBuffer(JimpMime.png);
+  const output = { b64_json: alpha.toString("base64"), output_format: "png" };
+  const ocr = { text: "试验标题", lines: [{ bounding_box: { absolute: [1, 2, 3, 4] }, runs: [{ text: "试验标题", style: { bold: true } }] }] };
+  const upstream = vi.fn(async (_url: string, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body));
+    const data = body.layer_decomposition ? Array.from({ length: 11 }, (_, index) => ({
+      ...output, z_index: index, name: `部件 ${index}`, bounding_box: { absolute: [1, 2, 3, 4] },
+      text_recognition: index === 10 ? ocr : undefined,
+    })) : [output];
+    return Response.json({ model: body.model, data, usage: { generated_images: data.length, input_images: body.image ? 1 : 0 } });
+  });
+  vi.stubGlobal("fetch", upstream);
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "chatcanvas-seedream-layers-"));
+  const { app, context: { db, runner, agent } } = createApp({ dataDir: dir });
+  try {
+    const versioned = "doubao-seedream-5-5-261028";
+    const channel = (await request(app).post("/api/channels").send({
+      name: "模拟豆包", baseUrl: "http://127.0.0.1:1", adapterType: SEEDREAM_ADAPTER, authType: "none",
+      models: [...SEEDREAM_MODELS, versioned], allowPrivateNetwork: true, enabled: true,
+    }).expect(201)).body.data;
+    const input = { channelId: channel.id, model: SEEDREAM_MODELS[0], prompt: "设计一张贴纸" };
+    const transparent = { ...input, seedreamOptions: { background: "transparent", promptOptimization: "standard" } };
+    async function submit(body: object, reference?: Buffer) {
+      const req = request(app).post("/api/generations");
+      const { data } = (await (reference ? req.field("payload", JSON.stringify(body))
+        .attach("referenceImages", reference, { contentType: "image/png", filename: "ref.png" }) : req.send(body)).expect(202)).body;
+      const result = await runner.waitFor(data.id, { timeoutMs: 9000 });
+      expect(result.status, result.errorMessage ?? "").toBe("succeeded");
+      return result;
+    }
+    await request(app).post("/api/generations").send({ ...input, seedreamOptions: { promptOptimization: "fast" } }).expect(400);
+    await request(app).post("/api/generations").send({ ...transparent, seedreamOptions: { background: "transparent", outputFormat: "jpeg" } }).expect(400);
+    await request(app).post("/api/generations").field("payload", JSON.stringify({ ...transparent, model: SEEDREAM_MODELS[1] }))
+      .attach("referenceImages", opaque, { contentType: "image/png", filename: "solid.png" }).expect(400);
+    const decomposition = { ...input, model: versioned, seedreamOptions: { layerDecomposition: true, maxLayerImages: 12, textRecognition: true } };
+    await request(app).post("/api/generations").send(decomposition).expect(400);
+    await request(app).post("/api/generations/image-batch").send({ ...decomposition, count: 2 }).expect(400);
+    expect(upstream).not.toHaveBeenCalled();
+    await submit(transparent);
+    await submit(transparent, opaque);
+    await submit({ ...transparent, model: SEEDREAM_MODELS[1], seedreamOptions: { background: "transparent", promptOptimization: "fast" } }, alpha);
+    const layers = await submit(decomposition, opaque);
+    expect(layers.assets).toHaveLength(11);
+    expect(layers.remoteMeta?.seedream?.generatedImages).toBe(11);
+    expect(layers.remoteMeta?.seedream?.layers?.[10]).toMatchObject({ index: 10, name: "部件 10", absolute: [1, 2, 3, 4], textRecognition: ocr });
+    const bodies = upstream.mock.calls.map(([, init]) => JSON.parse(String(init?.body)));
+    expect(bodies[0]).toMatchObject({ background: "transparent", output_format: "png", optimize_prompt_options: { mode: "standard" } });
+    expect(bodies[0]).not.toHaveProperty("image");
+    expect(bodies[1].image).toContain(opaque.toString("base64"));
+    expect(bodies[2].optimize_prompt_options).toEqual({ mode: "fast" });
+    expect(bodies[3]).toMatchObject({ size: "auto", layer_decomposition: true, layer_decomposition_options: { max_images: 12, text_recognition: true } });
+    expect(bodies[3]).not.toHaveProperty("background");
+    expect(bodies.every(body => !("n" in body))).toBe(true);
+  } finally {
+    vi.unstubAllGlobals();
+    agent.dispose();
+    db.close();
+    await fs.rm(dir, { recursive: true, force: true });
   }
 });
 

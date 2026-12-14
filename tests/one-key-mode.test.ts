@@ -34,7 +34,9 @@ describe("一 Key 预设", () => {
     const names = ONE_KEY_PRESET.units.map((unit) => unit.channelName);
     expect(new Set(names).size).toBe(names.length);
     // 名字里要能认出是哪一类模型，否则列表里 12 行全叫「词元流墟」
-    for (const unit of ONE_KEY_PRESET.units) expect(unit.channelName).toContain(unit.label);
+    for (const unit of ONE_KEY_PRESET.units) {
+      expect(unit.channelName).toContain(unit.adapterType === "gemini-omni-video" ? "gemini视频" : unit.label);
+    }
   });
 
   it("不污染按站点分组的模板列表与模型目录", () => {

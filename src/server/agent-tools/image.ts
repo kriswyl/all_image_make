@@ -1,9 +1,10 @@
+import { chatBananaOptions, splitResultNotice } from "./banana-image.js";
 import { assetRef, type Conversation, type EditImageArgs, type GenerateImageArgs } from "../../shared/agent-types.js";
 import { midjourneyUsableButtons } from "../../shared/midjourney.js";
 import type { GenerationInput } from "../../shared/types.js";
 import { imageReferenceCountError, MAX_IMAGE_GENERATION_REFERENCES } from "../../shared/image-reference-limits.js";
 import { normalizeAgentImageDimensions } from "../../shared/image-sizes.js";
-import { SEEDREAM_ADAPTER } from "../../shared/seedream.js";
+import { SEEDREAM_ADAPTER, seedreamOptionsError, supportsSeedreamOptions } from "../../shared/seedream.js";
 import { describeAliasChoice, resolveAlias } from "../capabilities.js";
 import type { AppDatabase, AssetRow } from "../db.js";
 import { auditParameters, isParameterRejection, planParameterSalvage } from "../diagnose.js";
@@ -97,6 +98,14 @@ export async function generateImage(
 
   const referenceError = imageReferenceCountError(channel.adapterType, resolution.model, references.length);
   if (referenceError) return failResult(referenceError, "REFERENCE_IMAGE_LIMIT");
+  const { options: bananaOptions, error: bananaError } = chatBananaOptions(channel.adapterType, resolution.model, args, references.length,
+    () => ctx.verbatimPrompt ?? ctx.db.lastUserText?.(ctx.conversation.id));
+  if (bananaError) return failResult(bananaError, "INVALID_ARGS");
+  const seedreamOptions = supportsSeedreamOptions(channel.adapterType, resolution.model)
+    ? { outputFormat: args.outputFormat === "png" || args.outputFormat === "jpeg" ? args.outputFormat : undefined, ...args.seedreamOptions }
+    : undefined;
+  const seedreamError = seedreamOptionsError(resolution.model, seedreamOptions, references.length);
+  if (seedreamError) return failResult(seedreamError, "INVALID_ARGS");
   for (const reference of references) {
     const prepared = await prepareImageBytes(ctx.db, reference, REFERENCE_PROFILE);
     if (!prepared) {
@@ -116,9 +125,9 @@ export async function generateImage(
   try {
     dimensions = normalizeAgentImageDimensions(channel.adapterType, resolution.model, {
       size: args.size, aspectRatio: args.aspectRatio, imageSize: args.imageSize,
-    });
+    }, seedreamOptions);
   } catch (error) { return failResult(describeError(error), "INVALID_IMAGE_SIZE"); }
-  const requested: Record<string, unknown> = { ...dimensions };
+  const requested: Record<string, unknown> = { ...dimensions, quality: args.quality, complexity: args.complexity, seedreamOptions };
 
   const input: GenerationInput = {
     channelId: channel.id,
@@ -127,6 +136,10 @@ export async function generateImage(
     prompt: ctx.verbatimPrompt ?? args.prompt,
     ...dimensions,
     count: args.count ?? 1,
+    quality: args.quality,
+    complexity: args.complexity,
+    seedreamOptions,
+    ...(bananaOptions ? { bananaOptions } : {}),
     outputFormat: channel.adapterType === SEEDREAM_ADAPTER ? undefined : args.outputFormat,
     timeoutMs: IMAGE_TASK_TIMEOUT_MS,
   };
@@ -150,7 +163,7 @@ export async function generateImage(
         const choice = describeAliasChoice(resolution);
         return okResult(`已提交${isEdit ? "改图" : "生图"}任务，完成后会更新原卡片。`, {
           async: true, taskId,
-          data: { model: resolution.model, alias: resolution.alias, usedFallback: resolution.usedFallback, ...(choice ? { aliasNote: choice } : {}) },
+          data: { ...(bananaOptions?.layers === "split" ? { bananaSplit: true } : {}), model: resolution.model, alias: resolution.alias, usedFallback: resolution.usedFallback, ...(choice ? { aliasNote: choice } : {}) },
         });
       }
     } catch (error) {
@@ -191,6 +204,7 @@ export async function generateImage(
         `${isEdit ? "改图" : "生图"}完成，产物 ${assetRef(first.id)}（${task.model}${choice ? `，${choice}` : ""}）`,
         task.assets.length > 1 ? `，共 ${task.assets.length} 张` : "",
         "，已放进素材库（不会自动占用画布）。",
+        bananaOptions?.layers === "split" && task.assets.length === 1 ? splitResultNotice(1) : "",
         salvageNote ? `${salvageNote}。` : "",
         task.remoteMeta?.seedream?.warning ? `${task.remoteMeta.seedream.warning}。` : "",
       ].join("");
@@ -202,6 +216,7 @@ export async function generateImage(
           summary,
           taskId,
           assetId: first.id,
+          ...(task.assets.length > 1 ? { assetIds: task.assets.map(asset => asset.id) } : {}),
           // 卡片靠它决定缩略图怎么渲染：图片走 <img>，视频走 <video>（需求.md 问题 3）
           mimeType: first.mimeType,
           data: {

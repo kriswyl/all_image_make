@@ -35,7 +35,60 @@ const maskImage = {
   fileName: "source-mask.png",
 };
 
+describe("Nano Banana 3", () => {
+  const provider: DbChannel = { ...channel, adapterType: "gemini-content", endpoint: "/v1beta/models/{model}:generateContent" };
+  const input = { channelId: channel.id, model: "gemini-nano-banana-3", prompt: "海报" };
+  it.each([input.model, input.model + "-c"])("%s 的 8K 是输出尺寸，联网工具位于顶层", model => {
+    const { body } = buildGenerationRequest(provider, { ...input, model, imageSize: "8K", aspectRatio: "1:8",
+      bananaOptions: { transparent: true, googleSearch: true } }, "secret");
+    expect(body).toMatchObject({ tools: [{ googleSearch: {} }], generationConfig: {
+      imageConfig: { imageSize: "8K", aspectRatio: "1:8", background: "TRANSPARENT" },
+    } });
+    expect(body).not.toHaveProperty("generationConfig.imageConfig.task");
+  });
+  it("分层 SVG 与提示词拆图使用不同参数", () => {
+    const base = { ...input, imageSize: "1K", referenceImages: [referenceImage] };
+    const svg = buildGenerationRequest(provider, { ...base, bananaOptions: { layers: "svg" } }, "secret");
+    expect(svg.body).toMatchObject({ generationConfig: { responseModalities: ["TEXT", "IMAGE"], imageConfig: { task: "SVG_LAYERING", imageSize: "1K" } } });
+    const split = buildGenerationRequest(provider, { ...base, bananaOptions: { layers: "split" } }, "secret");
+    expect(split.body).not.toHaveProperty("generationConfig.imageConfig.task");
+    expect(JSON.stringify(split.body)).toContain("独立图层");
+    expect(() => buildGenerationRequest(provider, { ...input, bananaOptions: { layers: "svg" } }, "secret")).toThrow("参考图");
+  });
+  it("旧 Gemini 不发送 Banana 3 专属参数", () => {
+    const old = { ...input, model: "gemini-3-pro-image", bananaOptions: { transparent: true, googleSearch: true } };
+    const { body } = buildGenerationRequest(provider, old, "secret");
+    expect(body).not.toHaveProperty("tools");
+    expect(body).not.toHaveProperty("generationConfig.imageConfig.background");
+    expect(() => buildGenerationRequest(provider, { ...old, imageSize: "8K" }, "secret")).toThrow("8K");
+  });
+});
+
 describe("adapter request building", () => {
+  it("独立发送 GPT Image 2.5/2.6 的高质量档和复杂度，编辑表单可省略默认复杂度", () => {
+    const base = { channelId: channel.id, prompt: "city", model: "gpt-image-2.5-flare-c", quality: "xhigh", complexity: "low" as const };
+    expect(buildGenerationRequest(channel, base, "secret").body).toMatchObject({ quality: "xhigh", complexity: "low" });
+    expect(buildGenerationRequest(channel, { ...base, complexity: null }, "secret").body).toHaveProperty("complexity", null);
+    const edit = { ...base, model: "gpt-image-2.6-sunburst", quality: "max", referenceImages: [referenceImage] };
+    const request = buildGenerationRequest(channel, edit, "secret");
+    expect(request.url).toContain("/v1/images/edits");
+    expect(request.formData?.get("quality")).toBe("max");
+    expect(request.formData?.get("complexity")).toBe("low");
+    expect(buildGenerationRequest(channel, { ...edit, complexity: null }, "secret").formData?.get("complexity")).toBeNull();
+    expect(buildGenerationRequest(channel, { ...base, model: "gpt-image-2" }, "secret").body).not.toHaveProperty("complexity");
+  });
+
+  it("Gemini Omni 用相同视频路由接收文本或一张首帧，约束横屏时长", () => {
+    const provider: DbChannel = { ...channel, adapterType: "gemini-omni-video", endpoint: "/v1/videos", models: ["gemini-omni-1.2-flash"] };
+    const input = { channelId: provider.id, model: provider.models[0]!, prompt: "让镜头向前移动" };
+    const text = buildGenerationRequest(provider, input, "secret");
+    expect(text.url).toBe("https://relay.example.com/v1/videos");
+    expect(text.body).toEqual({ model: input.model, prompt: input.prompt, seconds: "10", resolution: "720p", aspect_ratio: "16:9" });
+    const single = buildGenerationRequest(provider, { ...input, duration: 15, referenceImages: [referenceImage] }, "secret");
+    expect(single.body).toMatchObject({ seconds: "15", aspect_ratio: "9:16", input_reference: `data:image/png;base64,${referenceImage.base64}` });
+    expect(() => buildGenerationRequest(provider, { ...input, duration: 11, aspectRatio: "16:9" }, "secret")).toThrow("仅支持 9:16");
+    expect(() => buildGenerationRequest(provider, { ...input, referenceImages: [referenceImage, referenceImage2] }, "secret")).toThrow("一张首帧");
+  });
   it("maps common image parameters and preserves raw parameters", () => {
     const request = buildGenerationRequest(channel, {
       channelId: channel.id, model: "image-model", prompt: "city", size: "1280x720", count: 1,

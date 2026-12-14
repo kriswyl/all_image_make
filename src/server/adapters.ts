@@ -1,3 +1,5 @@
+import { supportsBanana3, bananaOptionsError } from "../shared/gemini-image.js";
+import { GEMINI_OMNI_VIDEO_ADAPTER, geminiOmniVideoParameters } from "../shared/gemini-omni-video.js";
 import { VIDEO_DEFAULTS } from "../shared/video-capabilities.js";
 import { resolveMinimaxMode, videoRatioIsAdaptive } from "../shared/video-modes.js";
 import type { DbChannel } from "./db.js";
@@ -9,7 +11,8 @@ import { frameParameters, gifBudgetMessage } from "../shared/image-formats.js";
 import { validateSeedanceMedia } from "../shared/seedance-capabilities.js";
 import { TTS_DEFAULT_VOICE, splitTtsDialogue } from "../shared/tts.js";
 import { defaultEndpointFor } from "../shared/adapter-endpoints.js";
-import { SEEDREAM_ADAPTER, SEEDREAM_DEFAULT_WATERMARK, seedreamSize } from "../shared/seedream.js";
+import { SEEDREAM_ADAPTER, SEEDREAM_DEFAULT_WATERMARK, seedreamOptionsError, seedreamSize } from "../shared/seedream.js";
+import { supportsGptImageComplexity } from "../shared/gpt-image-parameters.js";
 import { isSunoV6Version, SUNO_DAMOBI_MODEL, SUNO_TARGET_DURATIONS, SUNO_V6_DEFAULT } from "../shared/suno.js";
 import { assertEndpoint, joinEndpoint, redactHeaders, safeFetch } from "./security.js";
 
@@ -72,12 +75,13 @@ function withMaskInstruction(prompt: string) {
 }
 
 
-function openAiImageParameters(input: GenerationInput) {
+function openAiImageParameters(input: GenerationInput, adapter: DbChannel["adapterType"]) {
   return compact({
     ...(modelSupportsNegativePrompt(input.model) ? { negative_prompt: input.negativePrompt } : {}),
     size: input.size,
     n: input.count,
     quality: input.quality,
+    complexity: supportsGptImageComplexity(adapter, input.model) ? input.complexity : undefined,
     output_format: input.outputFormat,
     ...frameParameters(input.outputFormat, input.frameCount, input.frameDurationMs),
     background: input.background,
@@ -156,12 +160,16 @@ function summarizeImageData(value: unknown): unknown {
 }
 
 function geminiGenerationConfig(input: GenerationInput, raw: Record<string, unknown>) {
+  const banana = supportsBanana3("gemini-content", input.model);
+  const options = banana ? input.bananaOptions : undefined;
   const rawConfig = isRecord(raw.generationConfig) ? raw.generationConfig : {};
   const rawImageConfig = isRecord(rawConfig.imageConfig) ? rawConfig.imageConfig : {};
   const { imageConfig: _rawImageConfig, ...rawConfigWithoutImage } = rawConfig;
   const imageConfig = compact({
     aspectRatio: input.aspectRatio,
     imageSize: input.imageSize,
+    background: options?.transparent && !options.layers ? "TRANSPARENT" : undefined,
+    task: options?.layers === "svg" ? "SVG_LAYERING" : undefined,
     ...rawImageConfig,
   });
   return {
@@ -171,7 +179,7 @@ function geminiGenerationConfig(input: GenerationInput, raw: Record<string, unkn
       topP: input.topP,
       topK: input.topK,
       maxOutputTokens: input.maxOutputTokens,
-      responseModalities: input.responseModalities ?? ["IMAGE"],
+      responseModalities: options?.layers ? ["TEXT", "IMAGE"] : input.responseModalities ?? (banana ? ["TEXT", "IMAGE"] : ["IMAGE"]),
       seed: input.seed,
     }),
     ...(Object.keys(imageConfig).length ? { imageConfig } : {}),
@@ -323,6 +331,13 @@ export function buildGenerationRequest(channel: DbChannel, input: GenerationInpu
         ...raw,
       }),
     };
+  } else if (channel.adapterType === GEMINI_OMNI_VIDEO_ADAPTER) {
+    if (references.length > 1) throw new Error("Gemini Omni 只接受一张首帧图片");
+    body = compact({
+      model: input.model, prompt: input.prompt,
+      ...geminiOmniVideoParameters(input),
+      input_reference: references[0] ? imageDataUrl(references[0]) : undefined,
+    });
   } else if (channel.adapterType === "grok-video") {
     body = compact({
       model: input.model,
@@ -601,10 +616,19 @@ export function buildGenerationRequest(channel: DbChannel, input: GenerationInpu
       };
     }
   } else if (channel.adapterType === SEEDREAM_ADAPTER) {
+    const options = input.seedreamOptions;
+    const problem = seedreamOptionsError(input.model, options, references.length);
+    if (problem) throw new Error(problem);
     body = compact({
       model: input.model, prompt: input.prompt, size: seedreamSize(input),
       watermark: input.watermark ?? SEEDREAM_DEFAULT_WATERMARK, response_format: input.responseFormat ?? "url",
       image: references.length === 1 ? imageDataUrl(references[0]!) : references.length ? references.map(imageDataUrl) : undefined,
+      optimize_prompt_options: options?.promptOptimization ? { mode: options.promptOptimization } : undefined,
+      background: options?.background,
+      output_format: options?.outputFormat ?? (options?.background === "transparent" || options?.layerDecomposition ? "png" : undefined),
+      layer_decomposition: options?.layerDecomposition || undefined,
+      layer_decomposition_options: options?.maxLayerImages !== undefined || options?.textRecognition
+        ? compact({ max_images: options.maxLayerImages, text_recognition: options.textRecognition || undefined }) : undefined,
     });
   } else if (channel.adapterType === "openai-images" && references.length) {
     /**
@@ -620,11 +644,12 @@ export function buildGenerationRequest(channel: DbChannel, input: GenerationInpu
     const fields = compact({
       model: input.model,
       prompt: mask ? withMaskInstruction(input.prompt) : input.prompt,
-      ...openAiImageParameters(input),
+      ...openAiImageParameters(input, channel.adapterType),
       ...rawFields,
     });
     formData = new FormData();
     for (const [field, value] of Object.entries(fields)) {
+      if (field === "complexity" && value === null) continue;
       if (field !== "image" && field !== "image[]" && field !== "mask") appendFormValue(formData, field, value);
     }
     if (Object.hasOwn(fields, "image") || Object.hasOwn(fields, "image[]")) {
@@ -665,11 +690,17 @@ export function buildGenerationRequest(channel: DbChannel, input: GenerationInpu
     body = {
       model: input.model,
       messages: [{ role: "user", content }],
-      ...openAiImageParameters(input),
+      ...openAiImageParameters(input, channel.adapterType),
       ...raw,
     };
   } else if (channel.adapterType === "gemini-content") {
-    const text = input.negativePrompt ? `${input.prompt}\n\nNegative prompt: ${input.negativePrompt}` : input.prompt;
+    const banana = supportsBanana3(channel.adapterType, input.model);
+    if (!banana && input.imageSize === "8K") throw new Error("8K 仅适用于 Nano Banana 3");
+    const options = banana ? input.bananaOptions : undefined;
+    const problem = bananaOptionsError(options, references.length, input.imageSize);
+    if (problem) throw new Error(problem);
+    let text = input.negativePrompt ? `${input.prompt}\n\nNegative prompt: ${input.negativePrompt}` : input.prompt;
+    if (options?.layers === "split") text += "\n将参考图拆分为独立图层，分别输出每一层的图片，保留完整背景，前景使用透明背景，不要合并为一张图。";
     const { generationConfig: _rawGenerationConfig, ...rawBody } = raw;
     const parts: Array<Record<string, unknown>> = references.length
       ? [...references.map((reference) => ({ inlineData: { mimeType: reference.mimeType, data: reference.base64 } })), { text }]
@@ -677,6 +708,7 @@ export function buildGenerationRequest(channel: DbChannel, input: GenerationInpu
     body = {
       contents: [{ role: "user", parts }],
       generationConfig: geminiGenerationConfig(input, raw),
+      ...(options?.googleSearch ? { tools: [{ googleSearch: {} }] } : {}),
       ...rawBody,
     };
   } else if (channel.adapterType === "gemini-tts") {
@@ -757,7 +789,7 @@ export function buildGenerationRequest(channel: DbChannel, input: GenerationInpu
     body = compact({
       model: input.model,
       prompt: input.prompt,
-      ...openAiImageParameters(input),
+      ...openAiImageParameters(input, channel.adapterType),
       ...referencePayload,
       ...raw,
     });

@@ -30,7 +30,7 @@
 - 新建数据目录不预置任何渠道，全部由“添加渠道”向导创建。
 - 添加渠道向导：三步（选站点 → 模型组与密钥 → 确认保存），每个模型组生成独立渠道并使用独立密钥。
 - OpenAI Images、OpenAI Chat Image、Gemini Content、Generic JSON 适配器。
-- 最多 8 张参考图图生图；上传支持 PNG、JPEG、WebP，单张最大 10 MB。
+- 生成入口的参考图上限按模型控制：默认 8 张，已识别 Gemini 图像型号 14 张，GPT Image 2 系列 16 张。单张参考图最大 20 MiB；普通生成结果最多 30 MiB，Nano Banana 3 / 3-c 的 8K 结果最多 100 MiB。
 - 参考图可以直接把图片文件拖进上传区（`src/client/useFileDrop.ts`），图片页和视频页共用同一个拖放交互。桌面版依赖 `tauri.conf.json` 窗口里的 `"dragDropEnabled": false`——Tauri 默认开着系统级拖放，会把文件拦在 webview 前面，前端收不到 `drop` 事件；Web 开发模式看不出这个问题，改完要重新构建桌面版。
 - 文生图基础参数、高级 JSON 参数透传。
 - OpenAI 和 Gemini 的常用官方参数。
