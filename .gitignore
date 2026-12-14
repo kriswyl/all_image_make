@@ -10,3 +10,7 @@ src-tauri/tauri.brand.generated.json*
 
 # 本地 Agent 记忆与工作笔记，不入库
 .workbuddy/
+.zcode/
+
+# 本地生成的交接快照（随开发进度过时，按需本地保留）
+HANDOFF_*.md

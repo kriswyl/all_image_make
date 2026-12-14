@@ -15,6 +15,7 @@ import { ChannelPicker } from "./chat/ChannelPicker";
 import { ModelPicker } from "./chat/ModelPicker";
 import { LazyVideoThumb } from "./LazyVideoThumb";
 import { MaskEditorDialog } from "./MaskEditorDialog";
+import { MusicMiniPlayer } from "./views/MusicPlayerViews";
 import { MusicGenerateView } from "./MusicGenerateView";
 import { SpeechGenerateView } from "./SpeechGenerateView";
 import { GenerateView } from "./views/GenerateView";
@@ -144,6 +145,8 @@ export function App() {
   const [toast, setToast] = useState<Toast | null>(null);
   const [chatSidebarHost, setChatSidebarHost] = useState<HTMLDivElement | null>(null);
   const [boardSidebarHost, setBoardSidebarHost] = useState<HTMLDivElement | null>(null);
+  const [requestedBoardId, setRequestedBoardId] = useState<string | null>(null);
+  const acknowledgeBoardRequest = useCallback((id: string) => setRequestedBoardId(current => current === id ? null : current), []);
   const [sidebarSearch, setSidebarSearch] = useState<{ chat?: string; board?: string }>({});
   const sidebarRef = useRef<HTMLElement>(null);
   const railRef = useRef<HTMLDivElement>(null);
@@ -268,6 +271,8 @@ export function App() {
     if (event.button !== 0) return;
     event.preventDefault();
     stopResizeRef.current?.();
+    const shell = event.currentTarget.closest<HTMLElement>(".app-shell");
+    shell?.setAttribute("data-sidebar-resizing", "");
     const startX = event.clientX;
     const pointerId = event.pointerId;
     const onMove = (move: PointerEvent) => {
@@ -277,6 +282,7 @@ export function App() {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", end);
       window.removeEventListener("pointercancel", end);
+      shell?.removeAttribute("data-sidebar-resizing");
       stopResizeRef.current = null;
     };
     const end = (move: PointerEvent) => { if (move.pointerId === pointerId) stop(); };
@@ -668,15 +674,17 @@ export function App() {
         <NavigationRail mode={mode} collapsed={sidebarHidden} showToggle={!customChrome} historyUnread={historyUnread}
           service={loading ? "loading" : serviceReady ? "ready" : "offline"} onNavigate={navigateFromRail} onToggle={toggleSidebar} />
       </div>
-      <ContextSidebar mode={mode} view={view} collapsed={sidebarHidden} overlay={sidebarOverlay} boardPinned={boardSidebarPinned}
-        width={sidebarWidth} widthLimit={sidebarMaxWidth} panelRef={sidebarRef} chatHostRef={setChatSidebarHost} boardHostRef={setBoardSidebarHost}
-        search={mode === "chat" || mode === "board" ? sidebarSearch[mode] : undefined}
-        onSearch={value => {
-          if (mode === "chat" || mode === "board") setSidebarSearch(current => ({ ...current, [mode]: value }));
-        }}
-        history={historyNavigation} onNavigate={switchView} onTogglePin={() => setBoardSidebarPinned(pinned => !pinned)}
-        onResizeStart={startSidebarResize} onResize={step => setPreferredSidebarWidth(clampSidebarWidth(viewportWidth, sidebarWidth + step))}
-        onSettings={() => setAssetDirOpen(true)} />
+      <div className="context-sidebar-layer">
+        <ContextSidebar mode={mode} view={view} collapsed={sidebarHidden} overlay={sidebarOverlay} boardPinned={boardSidebarPinned}
+          width={sidebarWidth} widthLimit={sidebarMaxWidth} panelRef={sidebarRef} chatHostRef={setChatSidebarHost} boardHostRef={setBoardSidebarHost}
+          search={mode === "chat" || mode === "board" ? sidebarSearch[mode] : undefined}
+          onSearch={value => {
+            if (mode === "chat" || mode === "board") setSidebarSearch(current => ({ ...current, [mode]: value }));
+          }}
+          history={historyNavigation} onNavigate={switchView} onTogglePin={() => setBoardSidebarPinned(pinned => !pinned)}
+          onResizeStart={startSidebarResize} onResize={step => setPreferredSidebarWidth(clampSidebarWidth(viewportWidth, sidebarWidth + step))}
+          onSettings={() => setAssetDirOpen(true)} />
+      </div>
 
       <main className="workspace">
         {loading ? <LoadingScreen /> : null}
@@ -698,6 +706,7 @@ export function App() {
                 setTasks((current) => [task, ...current.filter((item) => item.id !== task.id)]);
                 setActiveTaskId(task.id);
               }}
+              onOpenLibrary={() => switchView("history")}
               onSelectTask={(task) => setActiveTaskId(task.id)}
               onToast={showToast}
               onDiagnostics={setDiagnosticTask}
@@ -714,6 +723,7 @@ export function App() {
               sidebarSearchOpen={sidebarSearch.chat !== undefined}
               onToggleSidebarSearch={() => setSidebarSearch(current => ({ ...current, chat: current.chat === undefined ? "" : undefined }))}
               onSidebarSelect={() => { if (compact) setCompactSidebarOpen(false); }}
+              onOpenBoard={id => { setRequestedBoardId(id); switchView("board"); }}
               onConfigureChannel={setEditorChannel}
               onDiagnostics={openDiagnostics}
               onToast={(kind, text, action) => showToast(kind === "ok" ? "success" : "error", text, action)}
@@ -723,9 +733,12 @@ export function App() {
         {!loading && openedViews.has("board") ? (
           <WorkspaceSurface view="board" active={view === "board"}>
             <BoardWorkspace
+              channels={channels}
               sidebarHost={boardSidebarHost}
               onOpenMenu={toggleSidebar}
               onBoardSelected={onBoardSelected}
+              requestedBoardId={requestedBoardId}
+              onBoardRequestHandled={acknowledgeBoardRequest}
               sidebarOpen={transientSidebar === "board"}
               sidebarFilter={sidebarSearch.board ?? ""}
               onToast={showToast}
@@ -843,6 +856,7 @@ export function App() {
           </WorkspaceSurface>
         ) : null}
       </main>
+      {view !== "music" ? <MusicMiniPlayer onExpand={() => switchView("music")} /> : null}
 
       {wizardOpen ? (
         <AddChannelWizard

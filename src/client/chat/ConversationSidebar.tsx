@@ -1,10 +1,11 @@
 import { LoadingIndicator } from "../ui/LoadingIndicator";
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ChevronDown, Ellipsis, Folder, FolderOpen, Plus, Search, SquarePen, Trash2 } from "lucide-react";
+import { ChevronDown, Ellipsis, Folder, FolderOpen, MessageSquare, Plus, Search, SquarePen, Trash2 } from "lucide-react";
 import { DEFAULT_CONVERSATION_TITLE, type ConversationSummary } from "../../shared/agent-types";
 import type { LocalWorkspace } from "../../shared/local-workspace";
 import { usePersistentState } from "../task-ui";
+import { ProjectSidebar, type ProjectSidebarProps } from "./ProjectSidebar";
 
 export type SidebarConversation = ConversationSummary & { running: boolean };
 
@@ -39,6 +40,7 @@ export function ConversationSidebar({
   active,
   conversations,
   workspaces,
+  projectSection,
   addingWorkspace,
   activeId,
   renamingId,
@@ -62,6 +64,7 @@ export function ConversationSidebar({
   active: boolean;
   conversations: SidebarConversation[];
   workspaces: LocalWorkspace[];
+  projectSection?: Omit<ProjectSidebarProps, "conversations" | "renderConversation" | "filter" | "active">;
   addingWorkspace: boolean;
   activeId: string | null;
   renamingId: string | null;
@@ -133,7 +136,9 @@ export function ConversationSidebar({
 
   if (!host) return null;
   const workspaceIds = new Set(workspaces.map(({ id }) => id));
-  const recent = conversations.filter(({ workspaceId }) => !workspaceId || !workspaceIds.has(workspaceId));
+  const projectIds = new Set(projectSection?.projects.map(({ id }) => id));
+  const recent = conversations.filter(({ workspaceId, projectId }) =>
+    (!workspaceId || !workspaceIds.has(workspaceId)) && (!projectId || !projectIds.has(projectId)));
   const renderConversation = (item: SidebarConversation) => (
   <div
     key={item.id}
@@ -175,6 +180,7 @@ export function ConversationSidebar({
         onBlur={hideTip}
         onClick={() => { hideTip(); onSelect(item.id); }}
       >
+        {item.projectId ? <MessageSquare size={15} aria-hidden="true" /> : null}
         <span className="sidebar-conv-title">{item.title || DEFAULT_CONVERSATION_TITLE}</span>
         {item.running ? <LoadingIndicator variant="dots" size={24} /> : null}
       </button>
@@ -189,13 +195,16 @@ export function ConversationSidebar({
       {createPortal(
         <div className="sidebar-group sidebar-conversations">
       <div className="context-sidebar-actions sidebar-chat-actions">
-        <button type="button" className="context-link sidebar-chat-create" onClick={onCreate}><SquarePen size={16} strokeWidth={1.7} />新建对话</button>
+        <button type="button" className="context-link sidebar-chat-create" onClick={onCreate}>
+          <SquarePen size={17} strokeWidth={1.8} />新建对话
+        </button>
       </div>
       <div className="sidebar-conv-list">
+        {projectSection ? <ProjectSidebar {...projectSection} active={active} conversations={conversations} renderConversation={renderConversation} filter={filter} /> : null}
         <div className="sidebar-group-title sidebar-workspace-label">
           <span>工作区</span>
           <button type="button" className="sidebar-group-add" aria-label="添加本地工作区" data-tooltip="添加本地工作区" onClick={onAddWorkspace} disabled={addingWorkspace}>
-            <Plus size={15} strokeWidth={1.8} />
+            <Plus size={16} strokeWidth={1.8} />
           </button>
         </div>
         {workspaces.map((workspace) => {
@@ -206,8 +215,8 @@ export function ConversationSidebar({
             <div className="sidebar-workspace-heading" onContextMenu={event => onWorkspaceMenu(event, workspace.id)}>
               <button type="button" className="sidebar-workspace-toggle" aria-expanded={isOpen} aria-label={workspace.name} data-tooltip={workspace.directory}
                 onClick={() => setCollapsed(current => isOpen ? [...new Set([...current, workspace.id])] : current.filter(id => id !== workspace.id))}>
-                <ChevronDown className={isOpen ? "" : "is-collapsed"} size={12} strokeWidth={1.7} />
-                {isOpen ? <FolderOpen size={15} strokeWidth={1.7} /> : <Folder size={15} strokeWidth={1.7} />}
+                <ChevronDown className={isOpen ? "" : "is-collapsed"} size={14} strokeWidth={1.7} />
+                {isOpen ? <FolderOpen size={17} strokeWidth={1.7} /> : <Folder size={17} strokeWidth={1.7} />}
                 <span>{workspace.name}</span>
               </button>
               <button type="button" className="sidebar-conv-more" data-sidebar-menu-trigger
@@ -220,10 +229,10 @@ export function ConversationSidebar({
         <div className="sidebar-group-title sidebar-recent-header">
           <button type="button" className="sidebar-recent-heading" aria-expanded={recentOpen}
             aria-controls={recentListId} disabled={searching} onClick={() => setRecentCollapsed(value => !value)}>
-            <span>最近对话</span><ChevronDown size={12} strokeWidth={1.7} />
+            <span>最近对话</span><ChevronDown size={14} strokeWidth={1.7} />
           </button>
           {onToggleSearch ? <button type="button" className="context-icon sidebar-recent-search" aria-label="搜索会话"
-            aria-expanded={searchOpen} data-tooltip="搜索会话" onClick={onToggleSearch}><Search size={14} strokeWidth={1.7} /></button> : null}
+            aria-expanded={searchOpen} data-tooltip="搜索会话" onClick={onToggleSearch}><Search size={16} strokeWidth={1.7} /></button> : null}
         </div>
         <div id={recentListId} hidden={!recentOpen}>
           {recentOpen && (recent.length ? recentGroups(recent).map(({ label, items }) => items.length ? (
@@ -234,7 +243,7 @@ export function ConversationSidebar({
           ) : null) : <p className="sidebar-conv-empty">{searching ? "没有匹配的普通会话。" : "暂无普通会话"}</p>)}
         </div>
       </div>
-      <button type="button" className="sidebar-conv-trash" onClick={onOpenTrash}><Trash2 size={13} />最近删除</button>
+      <button type="button" className="sidebar-conv-trash" onClick={onOpenTrash}><Trash2 size={15} />最近删除</button>
     </div>,
         host,
       )}

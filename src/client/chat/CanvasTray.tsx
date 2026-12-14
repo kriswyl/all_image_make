@@ -4,7 +4,7 @@
  * 不再单独占一条画布栏：选中的图直接排在输入框的附件区，和 Claude Code 的附件一样。
  * 左键看大图，右键设首帧 / 尾帧，角标写清角色；发送后由 ChatView 清空。
  */
-import { AudioLines, Eye, Film, Trash2, X } from "lucide-react";
+import { AudioLines, Eye, Film, ImageIcon, Trash2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api } from "../api";
@@ -84,6 +84,7 @@ export function CanvasTray({
     <>
       {items.map((item) => {
         const isImage = item.asset.mimeType.startsWith("image/");
+        const thumbnail = isImage ? api.assetThumbnail(item.asset) : null;
         const index = isImage ? photoIndex++ : -1;
         const role = !isImage ? null : !plain ? roleLabel(index) : videoFrames?.firstAssetId === item.asset.id ? "首帧"
           : videoFrames?.lastAssetId === item.asset.id ? "尾帧" : null;
@@ -97,7 +98,8 @@ export function CanvasTray({
               onClick={() => onPreview(item.asset.id)}
               onContextMenu={(event) => { event.preventDefault(); if (isImage && (!plain || videoFrames)) openMenu(event, { ...item, index }); }}
             >
-              {isImage ? <img src={api.assetUrl(item.asset.thumbUrl ?? item.asset.url)} alt="" loading="lazy" />
+              {thumbnail ? <img src={thumbnail} alt="" loading="lazy" decoding="async" />
+                : isImage ? <ImageIcon size={20} />
                 : <span className="composer-linked-media">
                   {item.asset.mimeType.startsWith("audio/") ? <AudioLines size={20} /> : <Film size={20} />}
                   <span>{item.asset.title || item.asset.fileName}</span>

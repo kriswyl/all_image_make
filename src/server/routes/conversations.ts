@@ -50,6 +50,7 @@ const conversationMediaUpload = multer({
 
 const conversationCreateSchema = z.object({
   workspaceId: z.uuid().optional(),
+  projectId: z.uuid().optional(),
   title: z.string().trim().max(120).optional(),
   brainChannelId: z.string().uuid().optional(),
   brainModel: z.string().trim().min(1).max(200).optional(),
@@ -189,13 +190,14 @@ export function registerConversationRoutes(app: Express, db: AppDatabase, agent:
      * 侧栏一屏全是「新对话」）。空会话没有任何消息，也就没有产物、没有上传图，删了不丢东西。
      * 正在跑的那条跳过：一轮开始时会立刻落用户消息，正常情况下这里轮不到它。
      */
-    for (const staleId of db.emptyConversationIds(input.workspaceId)) {
+    for (const staleId of input.projectId ? [] : db.emptyConversationIds(input.workspaceId)) {
       if (agent.isRunning(staleId)) continue;
       db.deleteConversation(staleId);
     }
     const brain = pickBrainChannel(db, input.brainChannelId, input.brainModel);
     const conversation = db.createConversation({
       workspaceId: input.workspaceId,
+      projectId: input.projectId,
       title: input.title?.trim() || DEFAULT_CONVERSATION_TITLE,
       brainChannelId: brain.channelId,
       brainModel: brain.model,
