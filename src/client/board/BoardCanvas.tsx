@@ -23,6 +23,7 @@ import type { BoardConfigModelSummary } from "./board-models";
 import { BoardMinimap } from "./BoardMinimap";
 import { useBoardMinimap } from "./useBoardMinimap";
 import { useWorkspaceActive } from "../WorkspaceSurface";
+import { imageFilesFromClipboard } from "../useImagePaste";
 import { boardFitViewport, clampScale, edgePath, edgeClass, fitBoardImageSize, rectsIntersect, nodesBounds, zoomBoardViewport, type ImageDimensions } from "./board-geometry";
 
 interface PositionPatch {
@@ -571,17 +572,19 @@ export function BoardCanvas({
 
   // 从系统剪贴板粘图片：上传成素材并直接落成节点，位置放在当前视口中心
   useEffect(() => {
+    if (!workspaceActive || !view?.id) return;
     const onPaste = (event: ClipboardEvent) => {
+      if (event.defaultPrevented) return;
       const target = event.target instanceof HTMLElement ? event.target : null;
       if (target?.closest("input, textarea, select, [contenteditable='true']")) return;
-      const files = [...(event.clipboardData?.files ?? [])].filter((file) => file.type.startsWith("image/"));
+      const files = imageFilesFromClipboard(event.clipboardData);
       if (!files.length) return;
       event.preventDefault();
       onUploadFiles(files, worldCenter());
     };
     document.addEventListener("paste", onPaste);
     return () => document.removeEventListener("paste", onPaste);
-  }, [onUploadFiles, worldCenter]);
+  }, [onUploadFiles, view?.id, workspaceActive, worldCenter]);
 
   const beginCanvasPointer = (event: ReactPointerEvent<HTMLDivElement>) => {
     setAddMenuOpen(false);

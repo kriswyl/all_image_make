@@ -188,6 +188,10 @@ export function BoardWorkspace({
   const projectIds = [...new Set((board.view?.doc.nodes ?? []).flatMap((node) => node.storyboard ? [node.storyboard.projectId] : []))];
   const activeViewRef = useRef(board.view);
   activeViewRef.current = board.view;
+  const selectedBoardRef = useRef(currentId);
+  selectedBoardRef.current = currentId;
+  const isCurrentBoard = useCallback((id: string) =>
+    selectedBoardRef.current === id && activeViewRef.current?.id === id, []);
 
   const refreshBoards = useCallback(async () => {
     setBoardsLoading(true);
@@ -408,6 +412,7 @@ export function BoardWorkspace({
   const handleFiles = useCallback(async (files: File[], position?: { x: number; y: number }, targetNodeId: string | null = null) => {
     if (!files.length || !currentId) return;
     for (const [index, file] of files.entries()) {
+      if (!isCurrentBoard(currentId)) return;
       const targetId = index === 0 ? targetNodeId : null;
       if (targetId) {
         const target = board.view?.doc.nodes.find((node) => node.id === targetId);
@@ -419,7 +424,10 @@ export function BoardWorkspace({
         try {
           const asset = await api.uploadBoardAsset(currentId, file);
           const latest = activeViewRef.current;
-          if (latest?.id !== currentId) return;
+          if (!isCurrentBoard(currentId) || !latest) {
+            onToast("success", "素材已上传到原画布的素材库");
+            return;
+          }
           setAssets((current) => new Map(current).set(asset.id, asset));
           const updatedTarget = latest.doc.nodes.find((node) => node.id === targetId);
           if (updatedTarget?.type !== target.type || updatedTarget.status === "loading" || updatedTarget.assetId !== target.assetId) {
@@ -432,10 +440,10 @@ export function BoardWorkspace({
         }
       } else {
         const asset = await board.uploadAsset(file, position);
-        if (asset) setAssets((current) => new Map(current).set(asset.id, asset));
+        if (asset && isCurrentBoard(currentId)) setAssets((current) => new Map(current).set(asset.id, asset));
       }
     }
-  }, [board, currentId, onToast]);
+  }, [board, currentId, isCurrentBoard, onToast]);
 
   const exportBoard = useCallback(async (mode: "package" | "json") => {
     if (!board.view) return;
@@ -521,7 +529,8 @@ export function BoardWorkspace({
   const reloadBoard = useCallback(() => { void board.reload(); }, [board.reload]);
 
   const handleBoardDelta = useCallback((delta?: BoardDelta) => {
-    // 版本对不上 / 有本地未保存改动时，增量不能硬套，退回整份 reload
+    if (delta && delta.boardId !== selectedBoardRef.current) return;
+    // 版本对不上时，整份刷新会保留同一画布的交互状态。
     if (!delta || !board.applyDelta(delta)) reloadBoard();
   }, [board.applyDelta, reloadBoard]);
 
@@ -581,7 +590,7 @@ export function BoardWorkspace({
   }, [board, onToast, assets, videoAliases, defaultVideoAlias]);
 
   const extractFrame = useCallback(async (nodeId: string, createNext = false) => {
-    if (extractingFrame || !board.view || !currentId) return;
+    if (extractingFrame || !board.view || !currentId || !isCurrentBoard(currentId)) return;
     const node = board.view.doc.nodes.find((item) => item.id === nodeId);
     const asset = node?.type === "video" && node.assetId ? assets.get(node.assetId) : null;
     if (!node || node.type !== "video" || !asset) { onToast("error", "视频素材不存在"); return; }
@@ -589,8 +598,13 @@ export function BoardWorkspace({
     setExtractingFrame(true);
     try {
       if (!await board.ensureSaved()) throw new Error("画布尚未保存，请稍后再试");
+      if (!isCurrentBoard(currentId)) return;
       const file = await extractVideoLastFrame(asset, 0);
       const frame = await api.uploadBoardAsset(currentId, file);
+      if (!isCurrentBoard(currentId)) {
+        onToast("success", "尾帧已保存到原画布的素材库");
+        return;
+      }
       const image = board.addImageNode(frame, { x: node.x + node.width + 100, y: node.y }, `${node.title || node.ref} · 尾帧`);
       if (!image) throw new Error("无法添加尾帧节点，请检查画布节点数量");
       setAssets((current) => new Map(current).set(frame.id, frame));
@@ -606,7 +620,7 @@ export function BoardWorkspace({
       onToast("success", "已提取尾帧。请将它连接到下一镜视频并设为首帧；若已有首帧连线，先移除原连线。");
     } catch (error) { onToast("error", error instanceof Error ? error.message : "提取尾帧失败"); }
     finally { setExtractingFrame(false); }
-  }, [assets, board, currentId, extractingFrame, onToast]);
+  }, [assets, board, currentId, extractingFrame, isCurrentBoard, onToast]);
 
   const handleFrameRequest = useCallback((request: { boardId: string; requestId: string; videoAssetId: string }) => {
     void (async () => {
@@ -989,17 +1003,18 @@ export function BoardWorkspace({
         if (!current || current.type === "text" || current.type === "config" || current.status === "loading") throw new Error("节点不存在或正在生成");
         if (!await board.ensureSaved()) throw new Error("画布尚未保存，请稍后重试");
         await api.linkBoardAsset(currentId, asset.id);
+        if (!isCurrentBoard(currentId)) return;
         setAssets((items) => new Map(items).set(asset.id, asset));
         board.updateNode(versionNodeId, { assetId: asset.id, taskId: task.id, status: "succeeded" } as Partial<BoardNode>);
         onToast("success", "已切换节点素材；提示词和参数保持当前设置");
       }} /> : null}
       {workspaceActive && diagnosticTask ? createPortal(<DiagnosticDialog task={diagnosticTask} onClose={() => setDiagnosticTask(null)} />, document.body) : null}
-      {workspaceActive && assetDrawerOpen ? <BoardMaterialDialog board={board} currentId={currentId} boardAssets={boardAssets} assetSearch={assetSearch} setAssetSearch={setAssetSearch} assetType={assetType} setAssetType={setAssetType} setAssets={setAssets} targetNodeId={assetTargetId}
+      {workspaceActive && assetDrawerOpen ? <BoardMaterialDialog board={board} currentId={currentId} isCurrentBoard={isCurrentBoard} boardAssets={boardAssets} assetSearch={assetSearch} setAssetSearch={setAssetSearch} assetType={assetType} setAssetType={setAssetType} setAssets={setAssets} targetNodeId={assetTargetId}
         onUseReferenceImage={referenceTargetId ? async (asset) => {
           if (!currentId || !asset.mimeType.startsWith("image/")) return false;
           const readTarget = () => {
             const latest = activeViewRef.current;
-            if (latest?.id !== currentId) return null;
+            if (!isCurrentBoard(currentId) || !latest) return null;
             const target = latest.doc.nodes.find((item) => item.id === referenceTargetId);
             if (target?.type !== "video" && !(target?.type === "config" && (target.mode === "image" || target.mode === "video"))) {
               throw new Error("目标节点已删除或切换生成类型，请重新选择。");

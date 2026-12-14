@@ -59,9 +59,10 @@ function MaterialCard({ asset, selected, disabled, onSelect, onPreview }: {
 }
 
 /** 画布素材选择与公共素材分页。 */
-export function BoardMaterialDialog({ board, currentId, boardAssets, assetSearch, setAssetSearch, assetType, setAssetType, setAssets, targetNodeId, onUseReferenceImage, onPreview, previewOpen, onClose, onToast }: {
+export function BoardMaterialDialog({ board, currentId, isCurrentBoard, boardAssets, assetSearch, setAssetSearch, assetType, setAssetType, setAssets, targetNodeId, onUseReferenceImage, onPreview, previewOpen, onClose, onToast }: {
   board: UseBoardResult;
   currentId: string | null;
+  isCurrentBoard: (id: string) => boolean;
   boardAssets: Asset[];
   assetSearch: string;
   setAssetSearch: Dispatch<SetStateAction<string>>;
@@ -147,7 +148,7 @@ export function BoardMaterialDialog({ board, currentId, boardAssets, assetSearch
   }
 
   async function useAsset(asset: Asset) {
-    if (!currentId) return;
+    if (!currentId || !isCurrentBoard(currentId)) return;
     if (onUseReferenceImage) {
       if (await onUseReferenceImage(asset)) onClose();
       return;
@@ -159,6 +160,7 @@ export function BoardMaterialDialog({ board, currentId, boardAssets, assetSearch
     try {
       if (!await board.ensureSaved()) { onToast("error", "画布尚未保存，请等待恢复后再选择素材"); return; }
       await api.linkBoardAsset(currentId, asset.id);
+      if (!isCurrentBoard(currentId)) return;
       setAssets((items) => new Map(items).set(asset.id, asset));
       board.updateNode(targetNodeId, { assetId: asset.id, source: node.type === "image" ? "library" : "upload", status: "succeeded" });
       onToast("success", "已将素材放入节点");

@@ -224,6 +224,112 @@ it("切板后旧保存响应不覆盖新板，版本冲突使用服务端快照"
   } finally { ui.unmount(); }
 });
 
+it.each([false, true])("切板仍保存旧板的后续编辑，旧板首次保存需要重试：%s", async (retry) => {
+  vi.useFakeTimers();
+  const saved = new Map([["a", board("a")], ["b", board("b")]]);
+  vi.spyOn(api, "board").mockImplementation(async id => saved.get(id)!);
+  let releaseFirst!: () => void;
+  const firstRequest = new Promise<void>(resolve => { releaseFirst = resolve; });
+  let firstA = true;
+  const save = vi.spyOn(api, "saveBoard").mockImplementation(async (id, input) => {
+    if (id === "a" && firstA) {
+      firstA = false;
+      await firstRequest;
+      if (retry) throw new ApiError("服务重启", 503, "UNAVAILABLE");
+    }
+    const current = saved.get(id)!;
+    expect(input.baseVersion).toBe(current.version);
+    const next = { ...current, version: current.version + 1, doc: input.doc };
+    saved.set(id, next);
+    return next;
+  });
+  const ui = await mountBoard("a");
+  try {
+    act(() => ui.state.applyLocal(doc => ({ ...doc, nextRef: 2 }), "first"));
+    await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+    act(() => ui.state.applyLocal(doc => ({ ...doc, nextRef: 3 }), "second"));
+    await ui.show("b");
+    act(() => ui.state.applyLocal(doc => ({ ...doc, nextRef: 7 }), "new-board"));
+    await act(async () => { await ui.state.flush(); });
+    expect(saved.get("b")?.doc.nextRef).toBe(7);
+
+    await ui.show("a");
+    expect(ui.state.view?.doc.nextRef).toBe(3);
+    await ui.show("b");
+    await act(async () => { releaseFirst(); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(retry ? 2_000 : 0); });
+    expect(save).toHaveBeenLastCalledWith("a", expect.objectContaining({
+      baseVersion: retry ? 1 : 2, doc: expect.objectContaining({ nextRef: 3 }), reason: "second",
+    }));
+    expect(ui.state.view).toMatchObject({ id: "b", doc: { nextRef: 7 } });
+    await ui.show("a");
+    expect(ui.state.view).toMatchObject({ id: "a", doc: { nextRef: 3 } });
+  } finally { ui.unmount(); }
+});
+
+it("助手增量及同板刷新保留当前缩放和选区，只移除已删除节点的选中状态", async () => {
+  vi.useFakeTimers();
+  const initial = board("a");
+  initial.doc.nextRef = 3;
+  const text = { type: "text" as const, title: "节点", text: "内容", x: 40, y: 50,
+    width: 200, height: 120, createdAt: "", updatedAt: "" };
+  initial.doc.nodes = [{ ...text, id: "keep", ref: "n1" }, { ...text, id: "remove", ref: "n2" }];
+  const read = vi.spyOn(api, "board").mockResolvedValue(initial);
+  const saveSelection = vi.spyOn(api, "saveBoardSelection").mockResolvedValue({ saved: true });
+  vi.spyOn(api, "saveBoardViewport").mockResolvedValue(initial);
+  const ui = await mountBoard("a");
+  const viewport = { x: 150, y: 230, scale: 1.8 };
+  try {
+    act(() => {
+      ui.state.setViewport(viewport);
+      ui.state.setSelection(["keep", "remove"]);
+      expect(ui.state.applyDelta({
+        boardId: "a", baseVersion: 1, version: 2, nextRef: 3, nodes: [], edges: [], groups: [],
+        removedNodeIds: ["remove"], removedEdgeIds: [], removedGroupIds: [],
+      })).toBe(true);
+    });
+    expect(ui.state.viewport).toEqual(viewport);
+    expect(ui.state.selection).toEqual(["keep"]);
+    read.mockResolvedValue({ ...initial, version: 3, doc: { ...initial.doc, nodes: [initial.doc.nodes[0]!] } });
+    await act(async () => { await ui.state.reload(); });
+    expect(ui.state.view?.version).toBe(3);
+    expect(ui.state.viewport).toEqual(viewport);
+    expect(ui.state.selection).toEqual(["keep"]);
+    await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+    expect(saveSelection).toHaveBeenCalledExactlyOnceWith("a", ["keep"]);
+  } finally { ui.unmount(); }
+});
+
+it("上传图片期间切板，素材仍属于原画布，当前画布不生成节点或触发保存", async () => {
+  vi.useFakeTimers();
+  vi.spyOn(api, "board").mockImplementation(async id => board(id));
+  let finishUpload!: (asset: Asset) => void;
+  const upload = vi.spyOn(api, "uploadBoardAsset").mockImplementation(() => new Promise(resolve => { finishUpload = resolve; }));
+  const save = vi.spyOn(api, "saveBoard").mockImplementation(async (id, input) => ({ ...board(id), doc: input.doc }));
+  const root = createRoot(document.createElement("div"));
+  const toast = vi.fn();
+  let state!: ReturnType<typeof useBoard>;
+  function Harness({ id }: { id: string }) { state = useBoard(id, toast); return null; }
+  const show = (id: string) => act(async () => root.render(<Harness id={id} />));
+  const file = new File(["image"], "参考图.png", { type: "image/png" });
+  try {
+    await show("a");
+    let pending!: ReturnType<typeof state.uploadAsset>;
+    act(() => { pending = state.uploadAsset(file); });
+    expect(upload).toHaveBeenCalledExactlyOnceWith("a", file);
+    await show("b");
+    await act(async () => {
+      finishUpload({ id: "a-image", taskId: "upload", fileName: "a.png", url: "/a.png",
+        mimeType: "image/png", byteSize: file.size, createdAt: "" });
+      expect(await pending).toBeNull();
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    expect(state.view).toMatchObject({ id: "b", doc: { nodes: [] } });
+    expect(save).not.toHaveBeenCalled();
+    expect(toast).toHaveBeenCalledWith("success", "图片已上传到原画布的素材库");
+  } finally { act(() => root.unmount()); }
+});
+
 it.each(["导入模板", "恢复历史"] as const)("%s 的旧画布响应不会覆盖切换后的画布", async (action) => {
   vi.spyOn(api, "board").mockImplementation(async id => board(id));
   let finish!: (value: BoardView) => void;
@@ -360,6 +466,45 @@ it("图组可展开并切换主图，收起后沿用原节点的下游连线", a
     act(() => host.querySelector<HTMLButtonElement>('[aria-label="收起图片结果"]')!.click());
     expect(host.querySelector('[data-board-node-id="alternate"]')).toBeNull();
     expect(host.querySelector('[data-board-node-id="primary"] img')?.getAttribute("src")).toContain("/second.png");
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("只有可见画布接收未被处理的系统图片粘贴", async () => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  vi.spyOn(api, "board").mockResolvedValue(board("paste"));
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const upload = vi.fn();
+  const noop = () => {};
+  const assets = new Map<string, Asset>();
+  function Harness({ active }: { active: boolean }) {
+    const state = useBoard("paste", noop);
+    return <WorkspaceSurface view="board" active={active}>
+      <BoardCanvas board={state} assets={assets} onPickImage={noop} onUploadMediaIntoNode={noop}
+        onUploadFiles={upload} onPreviewAsset={noop} onDeleteNode={noop} onCompareVersions={noop}
+        onExtractFrame={noop} renderNodeSettings={() => null} />
+    </WorkspaceSurface>;
+  }
+  const screenshot = new File(["image"], "截图.png", { type: "image/png" });
+  function paste(target: EventTarget, handled = false) {
+    const event = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "clipboardData", { value: { files: [screenshot] } });
+    if (handled) event.preventDefault();
+    act(() => { target.dispatchEvent(event); });
+    return event.defaultPrevented;
+  }
+  try {
+    await act(async () => root.render(<Harness active />));
+    expect(paste(document.body)).toBe(true);
+    expect(upload).toHaveBeenCalledExactlyOnceWith([screenshot], expect.any(Object));
+    paste(document.body, true);
+    act(() => root.render(<Harness active={false} />));
+    expect(paste(document.body)).toBe(false);
+    expect(upload).toHaveBeenCalledTimes(1);
   } finally {
     act(() => root.unmount());
     host.remove();

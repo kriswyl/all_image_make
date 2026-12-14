@@ -529,9 +529,14 @@ export function useBoard(
   }, [applyLocal]);
 
   const uploadAsset = useCallback(async (file: File, position?: { x: number; y: number }) => {
-    if (!boardIdRef.current) return null;
+    const id = boardIdRef.current;
+    if (!id || viewRef.current?.id !== id) return null;
     try {
-      const asset = await api.uploadBoardAsset(boardIdRef.current, file);
+      const asset = await api.uploadBoardAsset(id, file);
+      if (boardIdRef.current !== id || viewRef.current?.id !== id) {
+        toastRef.current("success", "图片已上传到原画布的素材库");
+        return null;
+      }
       // 服务端已经写好文件；插入节点后保存文档，正式建立引用。
       // 节点标题用用户原来的文件名，而不是服务端生成的 uuid 文件名。
       addImageNode(asset, position, file.name.replace(/\.[^.]+$/, ""));
