@@ -1,9 +1,11 @@
+import { chatBananaOptions } from "../agent-tools/banana-image.js";
 import { z } from "zod";
 import type { ConfirmPreview, Conversation } from "../../shared/agent-types.js";
 import { assetRef } from "../../shared/agent-types.js";
 import { MAX_REFERENCE_IMAGES } from "../../shared/types.js";
 import { imageReferenceCountError } from "../../shared/image-reference-limits.js";
 import { normalizeAgentImageDimensions } from "../../shared/image-sizes.js";
+import { seedreamOptionsError, supportsSeedreamOptions } from "../../shared/seedream.js";
 import type { BrainToolSpec } from "../brain.js";
 import type { AppDatabase } from "../db.js";
 import { editImageSchema, generateImageSchema, resolveImageRefs } from "../agent-tools.js";
@@ -146,10 +148,17 @@ export function prepareNativeImage(db: AppDatabase, conversation: Conversation, 
   const extraReferences = [...new Set(extras.assets.map(asset => asset.id))].filter(id => !imageRefs.includes(id));
   const referenceError = imageReferenceCountError(channel.adapterType, resolution.model, imageRefs.length + extraReferences.length);
   if (referenceError) return { error: referenceError } as const;
+  const { options: bananaOptions, error: bananaError } = chatBananaOptions(channel.adapterType, resolution.model, args, imageRefs.length + extraReferences.length,
+    () => db.lastUserText?.(conversation.id));
+  if (bananaError) return { error: bananaError } as const;
+  const seedreamOptions = supportsSeedreamOptions(channel.adapterType, resolution.model) ? args.seedreamOptions : undefined;
+  const seedreamError = seedreamOptionsError(resolution.model, seedreamOptions, imageRefs.length + extraReferences.length);
+  if (seedreamError) return { error: seedreamError } as const;
+  if (seedreamOptions?.layerDecomposition && count > 1) return { error: "图层分解每次提交一个任务，按底图和图层的实际张数计费" } as const;
   const prompt = conversation.verbatimPrompt ? db.lastUserText(conversation.id) ?? args.prompt : args.prompt;
-  const { size, aspectRatio, imageSize, ...rest } = args;
+  const { size, aspectRatio, imageSize, bananaOptions: _rawBananaOptions, ...rest } = args;
   let dimensions;
-  try { dimensions = normalizeAgentImageDimensions(channel.adapterType, resolution.model, { size, aspectRatio, imageSize }); }
+  try { dimensions = normalizeAgentImageDimensions(channel.adapterType, resolution.model, { size, aspectRatio, imageSize }, seedreamOptions); }
   catch (error) { return { error: error instanceof Error ? error.message : "图片尺寸无效" } as const; }
   const sizeLabel = [dimensions.size, dimensions.aspectRatio, dimensions.imageSize].filter(Boolean).join(" / ");
   const references = editing
@@ -157,10 +166,10 @@ export function prepareNativeImage(db: AppDatabase, conversation: Conversation, 
     : imageRefs.length ? `参考图：${imageRefs.map(assetRef).join("、")}。` : "纯文生图。";
   const preview: ConfirmPreview = {
     reason: "native_image", prompt, channelName: channel.name, model: resolution.model,
-    message: `将提交一次${editing ? "改图" : "生图"}请求，费用由渠道决定。${sizeLabel ? ` 尺寸：${sizeLabel}。` : ""} ${references}`,
+    message: `${bananaOptions?.layers === "split" ? "将请求把参考图拆成独立图片，实际张数以渠道返回为准。" : bananaOptions?.layers === "svg" ? "将请求生成分层 SVG。" : seedreamOptions?.layerDecomposition ? "将提交一次图层分解，底图和各图层按实际张数计费。" : `将提交一次${editing ? "改图" : "生图"}请求，费用由渠道决定。`}${sizeLabel ? ` 尺寸：${sizeLabel}。` : ""} ${references}`,
   };
   return {
-    args: { ...rest, ...dimensions, prompt, modelHint: resolution.alias, imageRefs, ...(editing ? { extraReferences } : { fromScratch: !imageRefs.length, count }) },
+    args: { ...rest, ...dimensions, ...(bananaOptions ? { bananaOptions } : {}), prompt, modelHint: resolution.alias, imageRefs, ...(editing ? { extraReferences } : { fromScratch: !imageRefs.length, count }) },
     preview, target: { kind: "image", channelId: channel.id, channelVersion: channel.updatedAt, model: resolution.model } as const,
   } as const;
 }

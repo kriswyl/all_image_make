@@ -71,7 +71,7 @@ it("video reuse reads retained frame and multipart files independently without s
 
 async function fixture(run: (mock: ReturnType<typeof createApp> & {
   channelId: string; model: string; bodies: Array<Record<string, unknown>>; uploads: Array<{ type: string; size: number }>;
-}) => Promise<void>, options: { seedance?: boolean; adapter?: AdapterType; model?: string; uploadFails?: boolean; responses?: Array<() => Response> } = {}) {
+}) => Promise<void>, options: { seedance?: boolean; adapter?: AdapterType; model?: string; uploadFails?: boolean; responses?: Array<() => Response>; firstDownloadStatus?: number } = {}) {
   const dataDir = await mkdtemp(path.join(os.tmpdir(), "chatcanvas-video-image-"));
   const app = createApp({ dataDir });
   const model = options.model ?? (options.seedance ? "sd-2.5" : "MiniMax-H3");
@@ -83,6 +83,7 @@ async function fixture(run: (mock: ReturnType<typeof createApp> & {
   });
   const bodies: Array<Record<string, unknown>> = [];
   const uploads: Array<{ type: string; size: number }> = [];
+  let downloads = 0;
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     if (url === "https://imageproxy.example.test/upload") {
       const file = (init?.body as FormData).get("file") as File;
@@ -98,10 +99,14 @@ async function fixture(run: (mock: ReturnType<typeof createApp> & {
     }
     if (url.endsWith("/task_offline") || url.endsWith("/tasks?task_ids=task_offline")) {
       const result = { status: "succeeded", url: "https://imageproxy.example.test/out.mp4" };
+      if (adapter === "gemini-omni-video") return Response.json({ status: "completed", download_url: result.url });
       return Response.json(adapter === "kling-video" ? { data: { status: result.status, outputs: [{ url: result.url }] } }
         : { status: result.status, metadata: { url: result.url } });
     }
-    if (url === "https://imageproxy.example.test/out.mp4") return new Response(Uint8Array.from(mp4), { headers: { "content-type": "video/mp4" } });
+    if (url === "https://imageproxy.example.test/out.mp4") {
+      if (++downloads === 1 && options.firstDownloadStatus) return Response.json({ error: "temporarily unavailable" }, { status: options.firstDownloadStatus });
+      return new Response(Uint8Array.from(mp4), { headers: { "content-type": "video/mp4" } });
+    }
     throw new Error(`Unexpected simulated request: ${url}`);
   }));
   try {
@@ -113,6 +118,41 @@ async function fixture(run: (mock: ReturnType<typeof createApp> & {
     await rm(dataDir, { recursive: true, force: true });
   }
 }
+
+it.each(["continue-query", "retry"])("Gemini Omni 成片下载 503 后通过 %s 恢复原任务", async action => {
+  await fixture(async ({ app, context, model, channelId, bodies }) => {
+    const { data: created } = (await request(app).post("/api/generations")
+      .send({ model, channelId, prompt: "镜头向前推进" }).expect(202)).body;
+    const failed = await context.runner.waitFor(created.id, { timeoutMs: 6000 });
+    expect(failed).toMatchObject({ status: "failed", errorCode: "ASSET_DOWNLOAD_FAILED", errorMessage: expect.stringContaining("下载视频失败：HTTP 503"), upstreamTaskId: "task_offline" });
+    const { data: resumed } = (await request(app).post(`/api/generations/${created.id}/${action}`).expect(202)).body;
+    expect(resumed).toMatchObject({ id: created.id, status: "running", upstreamTaskId: "task_offline" });
+    const complete = await context.runner.waitFor(created.id, { timeoutMs: 6000 });
+    expect(complete).toMatchObject({ id: created.id, status: "succeeded", attemptCount: 1, assets: [{ mimeType: "video/mp4" }] });
+    expect(context.db.listTaskViews().map(task => task.id)).toEqual([created.id]);
+    expect(complete.inputParameters?.mode).toBe("text-to-video");
+    expect(bodies).toHaveLength(1);
+  }, { adapter: "gemini-omni-video", model: "gemini-omni-1.2-flash", firstDownloadStatus: 503 });
+});
+
+it("Gemini Omni 提交首帧、轮询 MP4 并恢复原首帧", async () => {
+  await fixture(async ({ app, context, model, channelId, bodies, uploads }) => {
+    const input = { model, channelId, prompt: "镜头向前推进", duration: 12 };
+    const created = (await request(app).post("/api/generations").field("payload", JSON.stringify(input))
+      .attach("referenceImages", small, { filename: "first.png", contentType: "image/png" }).expect(202)).body.data;
+    const task = await context.runner.waitFor(created.id, { timeoutMs: 6000 });
+    expect(task.status, task.errorMessage ?? "").toBe("succeeded");
+    expect(task.assets).toMatchObject([{ mimeType: "video/mp4" }]);
+    expect(task.inputParameters?.mode).toBe("first-frame");
+    expect(bodies).toEqual([{ model, prompt: input.prompt, seconds: "12", resolution: "720p", aspect_ratio: "9:16", input_reference: asPng(small) }]);
+    expect(uploads).toHaveLength(0);
+    const reuse = (await request(app).get(`/api/generations/${task.id}/video-reuse`).expect(200)).body.data;
+    expect(reuse).toMatchObject({ snapshot: { mode: "first-frame", duration: 12, aspectRatio: "9:16" },
+      slots: [{ role: "first_frame", available: true }] });
+    const frame = await request(app).get(`/api/generations/${task.id}/video-reuse/0`).expect("Content-Type", /image\/png/).expect(200);
+    expect(frame.body).toEqual(small);
+  }, { adapter: "gemini-omni-video", model: "gemini-omni-1.2-flash" });
+});
 
 it("routes an oversized H3 image batch through the configured uploader before the first submit and preserves order", async () => {
   await fixture(async ({ app, context, model, channelId, bodies, uploads }) => {

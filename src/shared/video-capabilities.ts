@@ -144,6 +144,7 @@ export const VIDEO_DEFAULTS: Record<string, { duration: number; resolution: stri
   "wan-video": { duration: 5, resolution: "720P", audio: true },
   "seedance-video": { duration: 5, resolution: "720p", audio: false },
   "grok-video": { duration: 8, resolution: "720p", audio: false },
+  "gemini-omni-video": { duration: 10, resolution: "720p", audio: false },
   "kling-video": { duration: 5, resolution: "720p", audio: false },
   "minimax-video": { duration: 5, resolution: "768P", audio: false },
 };
@@ -162,6 +163,19 @@ export function videoModeLabel(mode: ConversationVideoMode, adapterType?: string
 
 /** 各家视频接口的能力差异集中在这里，UI 按此渲染 */
 export const VIDEO_CAPABILITIES: Record<VideoAdapter, VideoCapability> = {
+  "gemini-omni-video": {
+    label: "Gemini Omni 1.2 Flash",
+    maxReferenceImages: 1,
+    durations: { min: 3, max: 15, fixed: null, default: 10 },
+    resolutions: ["720p"],
+    aspectRatios: ["16:9", "9:16"],
+    ratioField: "aspectRatio",
+    supportsPromptExtend: false,
+    supportsSeed: false,
+    supportsWatermark: false,
+    supportsAudio: false,
+    supportsSmartDuration: false,
+  },
   "grok-video": {
     label: "Grok Imagine",
     maxReferenceImages: 7,

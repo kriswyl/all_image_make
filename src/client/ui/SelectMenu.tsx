@@ -8,13 +8,14 @@
  * 浮层挂在 body 上，避免被镜头列表的滚动容器裁掉；键盘支持上下/Home/End/Enter/Esc。
  */
 import { Check, ChevronDown, Images } from "lucide-react";
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Children, Fragment, isValidElement, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, ReactNode, RefObject } from "react";
 import { createPortal } from "react-dom";
 
 export interface SelectOption {
   value: string;
   label: string;
+  disabled?: boolean;
   /** 分组标题；同一组的选项连续排列，只画一次标题 */
   group?: string;
 }
@@ -30,10 +31,13 @@ function useMenuStyle(open: boolean, triggerRef: RefObject<HTMLElement | null>, 
     const rect = triggerRef.current.getBoundingClientRect();
     const menuWidth = Math.min(Math.max(width, rect.width), window.innerWidth - 16);
     const left = Math.min(Math.max(8, rect.left), window.innerWidth - menuWidth - 8);
-    const openUp = rect.bottom + maxHeight + 12 > window.innerHeight && rect.top > maxHeight + 12;
+    const above = rect.top - 14;
+    const below = window.innerHeight - rect.bottom - 14;
+    const openUp = below < maxHeight && above > below;
+    const availableHeight = Math.max(32, Math.min(maxHeight, openUp ? above : below));
     setStyle(openUp
-      ? { left, width: menuWidth, bottom: window.innerHeight - rect.top + 6 }
-      : { left, width: menuWidth, top: rect.bottom + 6 });
+      ? { left, width: menuWidth, maxHeight: availableHeight, bottom: window.innerHeight - rect.top + 6 }
+      : { left, width: menuWidth, maxHeight: availableHeight, top: rect.bottom + 6 });
   }, [open, width, maxHeight, triggerRef]);
 
   return style;
@@ -90,6 +94,8 @@ export function SelectMenu({
   leading,
   minWidth = 160,
   title,
+  id,
+  autoFocus,
 }: {
   value: string;
   options: SelectOption[];
@@ -103,7 +109,10 @@ export function SelectMenu({
   leading?: ReactNode;
   minWidth?: number;
   title?: string;
+  id?: string;
+  autoFocus?: boolean;
 }) {
+  const listId = useId();
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -119,29 +128,49 @@ export function SelectMenu({
   useEffect(() => {
     if (!open) return;
     const index = options.findIndex((option) => option.value === value);
-    setActive(index < 0 ? 0 : index);
+    setActive(index >= 0 && !options[index]?.disabled ? index : options.findIndex(option => !option.disabled));
     menuRef.current?.focus();
     // 只在打开时定位一次；选项变化不需要重新对焦
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
   function choose(option: SelectOption) {
+    if (option.disabled) return;
     onChange(option.value);
     setOpen(false);
     triggerRef.current?.focus();
   }
 
   function onMenuKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      close();
+      restoreFocus();
+      return;
+    }
+    if (event.key === "Tab") {
+      close();
+      restoreFocus();
+      return;
+    }
     if (!options.length) return;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       const delta = event.key === "ArrowDown" ? 1 : -1;
-      setActive((index) => (index + delta + options.length) % options.length);
+      setActive(index => {
+        for (let step = 1; step <= options.length; step += 1) {
+          const next = (index + step * delta + 2 * options.length) % options.length;
+          if (!options[next]?.disabled) return next;
+        }
+        return index;
+      });
       return;
     }
     if (event.key === "Home" || event.key === "End") {
       event.preventDefault();
-      setActive(event.key === "Home" ? 0 : options.length - 1);
+      const enabled = options.flatMap((option, index) => option.disabled ? [] : [index]);
+      setActive((event.key === "Home" ? enabled[0] : enabled.at(-1)) ?? -1);
       return;
     }
     if (event.key === "Enter" || event.key === " ") {
@@ -151,15 +180,22 @@ export function SelectMenu({
     }
   }
 
+  useEffect(() => {
+    if (open && active >= 0) menuRef.current?.querySelector('[data-active="true"]')?.scrollIntoView?.({ block: "nearest" });
+  }, [open, active]);
+
   return (
     <>
       <button
         ref={triggerRef}
+        id={id}
         type="button"
+        autoFocus={autoFocus}
         className={`select-menu-trigger ${open ? "is-open" : ""} ${className ?? ""}`}
         disabled={disabled}
         aria-haspopup="listbox"
         aria-expanded={open}
+        aria-controls={open ? listId : undefined}
         aria-label={ariaLabel}
         title={title ?? (open ? undefined : current?.label)}
         onClick={() => setOpen((previous) => !previous)}
@@ -177,10 +213,12 @@ export function SelectMenu({
       {open && style ? createPortal(
         <div
           ref={menuRef}
+          id={listId}
           className="select-menu-popover"
           style={style}
           role="listbox"
           aria-label={ariaLabel}
+          aria-activedescendant={active >= 0 ? `${listId}-${active}` : undefined}
           tabIndex={-1}
           onKeyDown={onMenuKeyDown}
           onMouseDown={(event) => event.stopPropagation()}
@@ -192,12 +230,15 @@ export function SelectMenu({
                 : null}
               <button
                 type="button"
+                id={`${listId}-${index}`}
                 role="option"
+                disabled={option.disabled}
+                data-active={index === active}
                 aria-selected={option.value === value}
                 tabIndex={-1}
                 className={`select-menu-option ${option.value === value ? "is-selected" : ""} ${index === active ? "is-active" : ""}`}
-                onMouseEnter={() => setActive(index)}
-                onClick={() => choose(option)}
+                onMouseEnter={() => { if (!option.disabled) setActive(index); }}
+                onClick={event => { event.stopPropagation(); choose(option); }}
               >
                 <span>{option.label}</span>
                 {option.value === value ? <Check size={13} /> : null}
@@ -209,6 +250,23 @@ export function SelectMenu({
       ) : null}
     </>
   );
+}
+
+/** Form fields can declare their choices inline while sharing the same menu and keyboard behavior. */
+export function SelectField({ value, children, className = "param-select", ...props }:
+  Omit<Parameters<typeof SelectMenu>[0], "value" | "options"> & { value: string | number; children: ReactNode }) {
+  const options: SelectOption[] = [];
+  function readOptions(nodes: ReactNode) {
+    Children.forEach(nodes, node => {
+      if (!isValidElement<{ children?: ReactNode; value?: string | number; disabled?: boolean }>(node)) return;
+      if (node.type === Fragment) { readOptions(node.props.children); return; }
+      if (node.type !== "option") return;
+      const label = Children.toArray(node.props.children).join("").trim();
+      options.push({ label, value: String(node.props.value ?? label), disabled: node.props.disabled });
+    });
+  }
+  readOptions(children);
+  return <SelectMenu {...props} className={className} value={String(value)} options={options} />;
 }
 
 /**

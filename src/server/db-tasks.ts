@@ -1,3 +1,4 @@
+import { configuredChannelName } from "../shared/provider-presets.js";
 import type { DatabaseSync } from "node:sqlite";
 import type { AdapterType, Diagnostic, RequestDiagnosticTrace, Task, TaskKind, TaskStatus } from "../shared/types.js";
 import { AUDIO_ADAPTER_TYPES, VIDEO_ADAPTER_TYPES, isVideoAdapter, taskKindFor } from "../shared/kinds.js";
@@ -279,14 +280,18 @@ export class TaskRepository {
     // 工作台也要「看得见」（需求.md 问题 1 D）：核对用的是任务自己落库的两份原料——
     // input_json 是请求时写的，effective_json 是**发送前**就存下的脱敏请求体。
     // 适配器认不出来（渠道已删除、上传素材的空 channel_id）就不硬猜，如实不给这一项。
+    const inputParameters = summarizeTaskInput(input);
+    if (inputParameters && task.channelAdapterType === "gemini-omni-video") {
+      inputParameters.mode = inputParameters.imageCount ? "first-frame" : "text-to-video";
+    }
     const parameterNotes = task.channelAdapterType
       ? auditParameters(task.channelAdapterType, input, effectiveParameters)
       : [];
     return {
-      id: task.id, origin: task.origin, channelId: task.channelId, channelName: task.channelName ?? "已删除渠道", model: task.model, prompt: task.prompt,
+      id: task.id, origin: task.origin, channelId: task.channelId, channelName: task.channelAdapterType && task.channelName ? configuredChannelName(task.channelName, task.channelAdapterType) : task.channelName ?? "已删除渠道", model: task.model, prompt: task.prompt,
       status: task.status, progress: task.progress, effectiveParameters,
       // 列表使用脱敏快照。历史素材由复用入口单独读取。
-      inputParameters: summarizeTaskInput(input),
+      inputParameters,
       ...(parameterNotes.length ? { parameterNotes } : {}),
       attemptCount: task.attemptCount, errorCode: task.errorCode, errorMessage: task.errorMessage,
       ...(canRecoverVideoSubmission(task) ? { canRecoverVideo: true } : {}),

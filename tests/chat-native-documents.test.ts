@@ -54,6 +54,62 @@ it("普通聊天原生调用工具并在聊天中保存可下载文件", async (
   } finally { context.db.close(); await fs.rm(dir, { recursive: true, force: true }); await new Promise<void>((resolve) => mock.close(() => resolve())); }
 }, 20000);
 
+it.each([true, false])("文档工具调用截断后仅重试一次（可恢复：%s）", async (recovers) => {
+  const received: Array<{ max_tokens: number; messages: Array<{ role: string; content: string | null }> }> = [];
+  let conversationId = "";
+  const filesBeforeResponse: number[] = [];
+  const markdown = "# 示例\n完整正文";
+  const mock = http.createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(Buffer.from(chunk));
+    received.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+    filesBeforeResponse.push(context.db.listWorkspaceDocuments(conversationId).length);
+    const call = {
+      id: "create",
+      type: "function",
+      function: { name: "doc_create", arguments: '{"kind":"md","name":"示例","content":"' },
+    };
+    const truncated = received.length === 1 || !recovers;
+    let message: { tool_calls?: typeof call[]; content?: string } = { tool_calls: [call] };
+    if (!truncated && received.length === 2) {
+      call.function.arguments = JSON.stringify({ kind: "md", name: "示例", content: markdown });
+    } else if (!truncated) {
+      message = { content: "已生成文件。" };
+    }
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ choices: [{ message, finish_reason: truncated ? "length" : message.tool_calls ? "tool_calls" : "stop" }] }));
+  });
+  await new Promise<void>(resolve => mock.listen(0, "127.0.0.1", resolve));
+  const address = mock.address();
+  if (!address || typeof address === "string") throw new Error("mock");
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "chat-doc-truncated-"));
+  const { app, context } = createApp({ dataDir: dir });
+  try {
+    await request(app).post("/api/channels").send({ name: "Brain", baseUrl: `http://127.0.0.1:${address.port}`, adapterType: "openai-chat", authType: "none", authHeaderName: "", secretEnv: "", endpoint: "/v1/chat/completions", models: ["mock"], allowPrivateNetwork: true, enabled: true }).expect(201);
+    conversationId = (await request(app).post("/api/conversations").send({ toolScope: "all" }).expect(201)).body.data.id;
+    await request(app).post(`/api/conversations/${conversationId}/messages`).send({ text: "创建 Markdown 文件" }).expect(202);
+    await expect.poll(() => context.db.getConversation(conversationId)?.status, { timeout: 5000 }).toBe("idle");
+
+    expect(received.map(body => body.max_tokens)).toEqual(recovers ? [16384, 32768, 16384] : [16384, 32768]);
+    expect(received[0]?.messages.some(message => message.role === "system" && message.content?.includes("如 .html、.svg"))).toBe(true);
+    expect(received[1]?.messages.at(-1)?.content).toContain("工具未执行");
+    expect(filesBeforeResponse).toEqual(recovers ? [0, 0, 1] : [0, 0]);
+    if (recovers) {
+      const [file] = context.db.listWorkspaceDocuments(conversationId);
+      expect(readWorkspaceFile(context.db, conversationId, file!.id).bytes.toString("utf8")).toBe(markdown);
+      expect(context.db.listNativeToolCalls(conversationId)).toHaveLength(1);
+    } else {
+      expect(context.db.listWorkspaceDocuments(conversationId)).toEqual([]);
+      expect(context.db.listNativeToolCalls(conversationId)).toEqual([]);
+      expect(context.db.listMessages(conversationId).at(-1)?.content).toContain("模型达到输出上限，工具参数未返回完整");
+    }
+  } finally {
+    context.db.close();
+    await fs.rm(dir, { recursive: true, force: true });
+    await new Promise<void>(resolve => mock.close(() => resolve()));
+  }
+});
+
 it("普通聊天可更新任务计划，后续消息能恢复最近的计划", async () => {
   let calls = 0; const received: any[] = [];
   const mock = http.createServer((req, res) => { const chunks: Buffer[] = []; req.on("data", (chunk) => chunks.push(Buffer.from(chunk))); req.on("end", () => {

@@ -8,6 +8,7 @@ export function videoReferenceImagePolicy(adapter: string, model: string) {
     return { ...common, minEdge: 256, maxEdge: 5760, maxAspectRatio: 2.5, preferredBodyBytes: 1024 * 1024, preserveGif: false };
   }
   const inline = { ...common, preferredBodyBytes: 2 * 1024 * 1024 };
+  if (adapter === "gemini-omni-video") return { ...inline, preserveGif: false };
   if (adapter === "seedance-video") return { ...inline, minEdge: 300, maxEdge: 6000, maxAspectRatio: 2.5 };
   if (adapter === "wan-video" && /^wan3\.0(?:[-.]|$)/i.test(model)) {
     return { ...inline, minEdge: 240, maxEdge: 8000, maxAspectRatio: 8, maxFileBytes: 20_000_000, preserveGif: false, opaquePng: true };

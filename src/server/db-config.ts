@@ -1,3 +1,4 @@
+import { configuredChannelName } from "../shared/provider-presets.js";
 import type { DatabaseSync } from "node:sqlite";
 import type { AdapterType, AuthType, ChannelInput } from "../shared/types.js";
 import { now, parseJson, type DbRow } from "./db-row.js";
@@ -97,8 +98,9 @@ export class ConfigurationRepository {
   }
 
   private channelFromRow(row: DbRow): DbChannel {
+    const adapterType = String(row.adapter_type) as AdapterType;
     return {
-      id: String(row.id), name: String(row.name), baseUrl: String(row.base_url), adapterType: String(row.adapter_type) as AdapterType,
+      id: String(row.id), name: configuredChannelName(String(row.name), adapterType), baseUrl: String(row.base_url), adapterType,
       authType: String(row.auth_type) as AuthType, authHeaderName: String(row.auth_header_name ?? ""), secretEnv: String(row.secret_env ?? ""),
       endpoint: String(row.endpoint ?? ""), uploadEndpoint: String(row.upload_endpoint ?? ""), uploadHeaders: parseJson(row.upload_headers_json, {}), models: parseJson(row.models_json, []),
       allowPrivateNetwork: Boolean(row.allow_private_network), unifiedAgentDefault: Boolean(row.unified_agent_default),

@@ -63,6 +63,12 @@ export async function checkPresentation(bytes: Buffer, plan: AiPresentation): Pr
       for (const [key, value] of Object.entries(item)) {
         if (key === "a:t" && (typeof value === "string" || typeof value === "number")) text.push(String(value));
         else if (value && typeof value === "object") pending.push(value);
+        if (key === "a:p") {
+          for (const paragraph of Array.isArray(value) ? value : [value]) {
+            const runs = paragraph?.["a:r"];
+            if (Array.isArray(runs)) text.push(runs.map(run => run["a:t"] ?? "").join(""));
+          }
+        }
         if (key === "p:pic") pictureCount += Array.isArray(value) ? value.length : 1;
         if ((key === "a:xfrm" || key === "p:xfrm") && value && typeof value === "object" && !Array.isArray(value)) {
           const transform = value as Record<string, unknown>;

@@ -45,6 +45,16 @@ export interface VideoResultPanelProps {
   onToast: (kind: "success" | "error", message: string) => void;
 }
 
+function canRetryVideoDownload(task: Task) {
+  return task.status === "failed" && task.errorCode === "ASSET_DOWNLOAD_FAILED" && Boolean(task.upstreamTaskId);
+}
+
+function videoRetryLabel(task: Task) {
+  if (task.canRecoverVideo) return "找回视频";
+  if (canRetryVideoDownload(task)) return "重新下载";
+  return task.errorCode === "VIDEO_TIMEOUT" ? "继续查询" : "重生成";
+}
+
 type Filter = "all" | "running" | "done" | "failed";
 type SortOrder = "new" | "old";
 
@@ -236,11 +246,12 @@ export function VideoResultPanel({ task, tasks, hidden = false, onDiagnostics, o
       onDiagnostics(item);
       return;
     }
-    const continueQuery = item.errorCode === "VIDEO_TIMEOUT";
+    const downloadAgain = canRetryVideoDownload(item);
+    const continueQuery = item.errorCode === "VIDEO_TIMEOUT" || downloadAgain;
     if (!continueQuery && !confirmGeneration({ kind: "视频生成", model: item.model, channel: item.channelName, retry: true })) return;
     try {
       onTask(await (continueQuery ? api.continueTaskQuery(item.id) : api.retry(item.id)));
-      onToast("success", continueQuery ? "已继续查询原任务" : "已重新提交");
+      onToast("success", downloadAgain ? "正在重新下载原视频" : continueQuery ? "已继续查询原任务" : "已重新提交");
     } catch (error) { onToast("error", error instanceof Error ? error.message : "重试失败"); }
   }
 
@@ -397,7 +408,7 @@ export function VideoResultPanel({ task, tasks, hidden = false, onDiagnostics, o
             </button>
           ) : null}
           <button type="button" role="menuitem" onClick={() => void retry(menuTask)}>
-            <RotateCcw size={14} />{menuTask.canRecoverVideo ? "找回视频" : menuTask.errorCode === "VIDEO_TIMEOUT" ? "继续查询" : "重生成"}
+            <RotateCcw size={14} />{videoRetryLabel(menuTask)}
           </button>
           {menuTask.inputParameters ? (
             <button type="button" role="menuitem" onClick={() => { setMenuTaskId(null); onReuse(menuTask); }}>
@@ -572,7 +583,7 @@ function RecordDialog(props: {
           ) : (
             <div className="task-error">
               <AlertCircle size={26} />
-              <strong>{task.errorCode === "VIDEO_TIMEOUT" ? "查询已暂停" : task.errorCode ?? state.label}</strong>
+              <strong>{canRetryVideoDownload(task) ? "视频下载失败" : task.errorCode === "VIDEO_TIMEOUT" ? "查询已暂停" : task.errorCode ?? state.label}</strong>
               <span>{task.errorMessage}</span>
             </div>
           )}
@@ -608,7 +619,7 @@ function RecordDialog(props: {
             </button>
           ) : null}
           <button type="button" className="secondary-button" onClick={props.onRetry}>
-            <RotateCcw size={15} />{task.canRecoverVideo ? "找回视频" : task.errorCode === "VIDEO_TIMEOUT" ? "继续查询" : "重生成"}
+            <RotateCcw size={15} />{videoRetryLabel(task)}
           </button>
           <button type="button" className="secondary-button" onClick={props.onDiagnostics}>
             <Eye size={15} />诊断

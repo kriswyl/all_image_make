@@ -1,3 +1,4 @@
+import { SelectField } from "../ui/SelectMenu";
 import {
   AudioLines, Check, CircleCheck, Copy, Download, Eye, Film, Grid2X2, Image as ImageIcon, Layers,
   List, MoreHorizontal, Play, Plus, Search, Trash2, Upload, X,
@@ -5,6 +6,7 @@ import {
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api } from "../api";
+import { useWorkspaceActive } from "../WorkspaceSurface";
 import { formatDuration } from "../task-ui";
 import { LoadingIndicator } from "../ui/LoadingIndicator";
 import { assetRef, type CanvasAsset } from "../../shared/agent-types";
@@ -36,19 +38,16 @@ function originLabel(entry: Entry) {
 }
 
 function AssetCover({ asset }: { asset: Asset }) {
+  const active = useWorkspaceActive();
+  const [failedUrl, setFailedUrl] = useState<string>();
+  const { thumbUrl } = asset;
   const kind = assetKind(asset);
   const duration = asset.duration && asset.duration > 0 ? formatDuration(asset.duration) : undefined;
   return <span className={`asset-library-cover is-${kind}`} aria-hidden="true">
-    {kind === "image" || asset.thumbUrl ? <img src={api.assetUrl(asset.thumbUrl ?? asset.url)} loading="lazy" alt=""
-      onError={(event) => {
-        const image = event.currentTarget;
-        if (kind === "image" && asset.thumbUrl && !image.dataset.retried) {
-          image.dataset.retried = "1";
-          image.src = api.assetUrl(asset.url);
-        } else {
-          image.hidden = true;
-        }
-      }} /> : kind === "video" ? <video src={`${api.assetUrl(asset.url)}#t=0.1`} muted preload="metadata" playsInline />
+    {!active ? null : thumbUrl && thumbUrl !== failedUrl ? (
+      <img key={thumbUrl} src={api.assetUrl(thumbUrl)} loading="lazy" decoding="async" alt="" onError={() => setFailedUrl(thumbUrl)} />
+    ) : kind === "image" ? <ImageIcon size={28} strokeWidth={1.5} />
+      : kind === "video" ? thumbUrl ? <Film size={28} /> : <video src={`${api.assetUrl(asset.url)}#t=0.1`} muted preload="metadata" playsInline />
       : <AudioLines size={28} strokeWidth={1.5} />}
     {kind === "video" && <span className="asset-library-play"><Play size={15} fill="currentColor" /></span>}
     {kind !== "image" && <span className="asset-library-media-type">
@@ -263,12 +262,12 @@ export function AssetLibrary({
               placeholder="搜索素材名称或描述" />
           </label>
           {source === "conversation" && <>
-            <select aria-label="来源筛选" value={origin} onChange={(event) => setOrigin(event.target.value)}>
+            <SelectField ariaLabel="来源筛选" value={origin} onChange={selected => setOrigin(selected)}>
               <option value="all">全部来源</option>
               {Object.entries(origins).filter(([value]) => assets.some((entry) => entry.source === value) || origin === value)
                 .map(([value, label]) => <option value={value} key={value}>{label}</option>)}
               <option value="selected">已选素材</option>
-            </select>
+            </SelectField>
             <button type="button" className="asset-library-icon asset-library-sort" aria-label={oldest ? "切换为最新优先" : "切换为最早优先"}
               onClick={() => setOldest(!oldest)}>{oldest ? "最早" : "最新"}</button>
           </>}

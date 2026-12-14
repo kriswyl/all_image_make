@@ -1,3 +1,4 @@
+import { SelectField } from "../ui/SelectMenu";
 /**
  * 确认卡片（AGENT_PLAN.md §13.5）。
  *
@@ -8,7 +9,7 @@
  */
 import { AlertCircle, Check, Film, Image as ImageIcon, Mic, Music, X } from "lucide-react";
 import { useState } from "react";
-import { api } from "../api";
+import { ChatThumbnail } from "./ChatThumbnail";
 import { MUSIC_MODE_LABELS } from "../../shared/suno";
 import {
   assetRef, type ChatMessage, type ConfirmPreview, type ConfirmVideoInput, type GenerateVideoArgs,
@@ -173,10 +174,10 @@ export function ConfirmCard({
               <label className="confirm-field">
                 <span>分辨率</span>
                 {resolutionOptions.length ? (
-                  <select value={resolution} onChange={(event) => setResolution(event.target.value)} disabled={busy}>
+                  <SelectField ariaLabel="分辨率" value={resolution} onChange={selected => setResolution(selected)} disabled={busy}>
                     <option value="">按渠道默认</option>
                     {resolutionOptions.map((item) => <option key={item} value={item}>{item}</option>)}
-                  </select>
+                  </SelectField>
                 ) : (
                   <input
                     type="text" value={resolution} placeholder="默认"
@@ -203,16 +204,7 @@ export function ConfirmCard({
               <div className="confirm-card-inputs">
                 {preview.videoInputs.map((item, index) => (
                   <div className="confirm-card-input" key={`${item.assetId}-${index}`}>
-                    {item.role === "reference_video" ? <div className="confirm-card-video-icon"><Film size={22} aria-hidden="true" /></div> : item.role === "reference_audio" ? <div className="confirm-card-video-icon"><Music size={22} aria-hidden="true" /></div> : <img
-                      src={api.assetUrl(`/api/assets/${item.assetId}/thumb`)}
-                      alt=""
-                      onError={(event) => {
-                        const image = event.currentTarget;
-                        if (image.dataset.fallback === "1") return;
-                        image.dataset.fallback = "1";
-                        image.src = api.assetUrl(`/api/assets/${item.assetId}/file`);
-                      }}
-                    />}
+                    {item.role === "reference_video" ? <div className="confirm-card-video-icon"><Film size={22} aria-hidden="true" /></div> : item.role === "reference_audio" ? <div className="confirm-card-video-icon"><Music size={22} aria-hidden="true" /></div> : <ChatThumbnail asset={{ id: item.assetId }} />}
                     <span title={item.fileName}>{item.fileName || assetRef(item.assetId)}</span>
                     <span>{roleLabel(item.role)}{item.duration != null ? ` · ${Number(item.duration.toFixed(1))} 秒` : ""}</span>
                   </div>

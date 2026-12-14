@@ -1,7 +1,10 @@
+import { bananaOptionsSchema } from "../../shared/gemini-image.js";
 import multer from "multer";
 import fs from "node:fs";
 import path from "node:path";
 import { z } from "zod";
+import { IMAGE_COMPLEXITIES } from "../../shared/gpt-image-parameters.js";
+import { seedreamOptionsSchema } from "../../shared/seedream.js";
 import { MINIMAX_REFERENCE_LIMITS } from "../../shared/video-capabilities.js";
 import { isImageAdapter, taskKindFor } from "../../shared/kinds.js";
 import { imageOutputFormatSchema, MAX_FRAME_COUNT, MAX_FRAME_DURATION_MS, MIN_FRAME_COUNT, MIN_FRAME_DURATION_MS } from "../../shared/image-formats.js";
@@ -87,6 +90,9 @@ const generationSchema = z.object({
   aspectRatio: z.string().max(20).optional(),
   count: z.number().int().min(1).max(8).optional(),
   quality: z.string().max(60).optional(),
+  complexity: z.enum(IMAGE_COMPLEXITIES).nullable().optional(),
+  bananaOptions: bananaOptionsSchema.optional(),
+  seedreamOptions: seedreamOptionsSchema.optional(),
   outputFormat: imageOutputFormatSchema.optional(),
   frameCount: z.number().int().min(MIN_FRAME_COUNT).max(MAX_FRAME_COUNT).optional(),
   frameDurationMs: z.number().int().min(MIN_FRAME_DURATION_MS).max(MAX_FRAME_DURATION_MS).optional(),

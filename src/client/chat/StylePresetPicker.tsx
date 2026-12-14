@@ -1,3 +1,4 @@
+import { SelectField } from "../ui/SelectMenu";
 /**
  * 风格模板选择器（下拉 + 管理弹窗）。
  *
@@ -102,15 +103,15 @@ export function StylePresetPicker({
             </button>
           ))}
         </div>
-      ) : <select
-        aria-label={label}
+      ) : <SelectField
+        ariaLabel={label}
         value={currentId}
         disabled={disabled}
-        onChange={(event) => onChange(presets.find((item) => item.id === event.target.value) ?? null)}
+        onChange={selected => onChange(presets.find((item) => item.id === selected) ?? null)}
       >
         <option value="">不套风格</option>
         {presets.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
-      </select>}
+      </SelectField>}
       <button ref={manageRef} type="button" className="style-preset-manage" disabled={disabled} onClick={() => { setOpen(true); startEdit(presets.find((item) => item.id === currentId) ?? null); }}>
         管理
       </button>

@@ -1,3 +1,4 @@
+import { GEMINI_IMAGE_RATIOS } from "../shared/gemini-image.js";
 /**
  * 能力清单与别名解析（AGENT_PLAN.md §6）。
  *
@@ -11,6 +12,7 @@
 import type { AdapterType, TaskKind } from "../shared/types.js";
 import { channelKindOf } from "../shared/kinds.js";
 import { isMidjourneyActionModel } from "../shared/midjourney.js";
+import { geminiSizes, supportsBanana3 } from "../shared/gemini-image.js";
 import { OPENAI_SIZE_PRESETS } from "../shared/image-sizes.js";
 import { SEEDREAM_ADAPTER, SEEDREAM_RATIOS, SEEDREAM_SIZES } from "../shared/seedream.js";
 import { imageReferenceLimit } from "../shared/image-reference-limits.js";
@@ -111,7 +113,7 @@ function aliasBaseFor(model: string, kind: CapabilityKind) {
  * 和 UI 的下拉不是一个东西（那是全量候选，这里是这个渠道真能接的）。
  */
 const IMAGE_ASPECTS: Partial<Record<AdapterType, readonly string[]>> = {
-  "gemini-content": ["1:1", "16:9", "9:16", "3:2", "2:3", "21:9"],
+  "gemini-content": GEMINI_IMAGE_RATIOS,
 };
 
 /** 参数之外、只能手写的部分（是不是吃图、结果形态这类） */
@@ -134,6 +136,8 @@ const VIDEO_NOTES: Partial<Record<string, string>> = {
  * 以前整行是手写字符串，矩阵改了这边忘了改，就会出现「助手说的和代码做的不一致」——
  * 尺寸只有三种那次就是这么来的。现在只有"支不支持"这一个事实源头。
  */
+export const BANANA_CHAT_GUIDANCE = '仅上传附件不调用生图工具。用户明确要求用 Banana 3（含 -c）生成或改图时，用能力表对应的 modelHint，未配置则提示用户，不替换成其他模型。用户说“用banana3画拆分”、拆图层、拆成独立图片时，指定参考图，优先 edit_image，设 bananaOptions.layers="split"，prompt 明确每层分别返回独立图片、禁止拼贴、宫格或合并。分层 SVG 用 layers="svg"（仅 1K/2K），不是 outputFormat。缺图先询问；拆层只调用一次，不用 count 或批量。按实际返回张数报告，split 只返回一张时说明未得到多张独立图片，不得声称拆分成功。';
+
 function imageTraits(adapterType: AdapterType, model: string): string {
   const support = CHANNEL_FIELD_SUPPORT[adapterType] ?? {};
   const parts: string[] = [];
@@ -144,7 +148,9 @@ function imageTraits(adapterType: AdapterType, model: string): string {
     return parts.join("  ");
   }
   if (support.size) parts.push(`尺寸(size)=${OPENAI_SIZE_PRESETS.join("|")}，也可直接写「宽x高」`);
-  if (support.imageSize) parts.push("尺寸(imageSize)=1K|2K|4K");
+  const banana = supportsBanana3(adapterType, model);
+  if (support.imageSize) parts.push(`尺寸(imageSize)=${geminiSizes(banana).join("|")}`);
+  if (banana) parts.push(`Banana 3 (${model})：bananaOptions.transparent 透明背景、googleSearch 搜索、layers=split 独立图片或 svg 分层 SVG（需参考图，SVG 仅 1K/2K）`);
   const aspects = IMAGE_ASPECTS[adapterType];
   if (support.aspectRatio && aspects?.length) parts.push(`宽高比(aspectRatio)=${aspects.join("|")}`);
   if (support.negativePrompt === "param") parts.push("负面词(negative_prompt)");

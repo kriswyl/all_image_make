@@ -20,6 +20,7 @@ import type { DocumentEditArgs, DocumentConvertArgs } from "./document-tool-sche
 import { documentSource, readWorkspaceFile, saveWorkspaceDocument } from "./document-workspace.js";
 import { finalDocumentResult, type ChatDocResult } from "./document-result.js";
 import { decodeText } from "./document-text.js";
+import { preparePresentationImages } from "../presentation-images.js";
 
 /** 视觉阶段的真实结论：complete 才允许在 before_publish 下直接交付，不能只传一句 summary。 */
 export type VisualReviewOutcome = {
@@ -34,7 +35,7 @@ export type ExecuteDocumentOptions = {
   /** 本次执行绑定的契约版本；legacy 生成入口也要显式带上，不靠保存时重新猜。 */
   specRef?: SpecBinding;
 };
-export type PlanPresentation = (mind: MindDocument, images: MindImage[], design?: PresentationDesign, sourceFingerprint?: string, coverAssetId?: string, pageCount?: number, pageCountEvidence?: string, style?: string) => Promise<AiPresentation | TemplatePresentation>;
+export type PlanPresentation = (mind: MindDocument, images: MindImage[], design?: PresentationDesign, sourceFingerprint?: string, coverAssetId?: string, pageCount?: number, pageCountEvidence?: string, style?: string, pageImages?: Array<{ page: number; imageIndex: number }>) => Promise<AiPresentation | TemplatePresentation>;
 export type ReviewPresentation = (plan: AiPresentation, images: Array<{ title: string; data: string }>, pageNumbers?: number[]) => Promise<VisualReviewOutcome>;
 
 /**
@@ -109,13 +110,14 @@ export async function editPresentationDocument(
     const patchList = [];
     for (const object of objects) {
       const image = object.imageAssetId ? await readPptImage(db, conversationId, object.imageAssetId) : undefined;
+      const [prepared] = image ? await preparePresentationImages([{ data: `${image.mimeType};base64,${image.bytes.toString("base64")}` }]) : [];
       patchList.push({
         slide: object.slide, elementId: object.elementId,
         ...(object.text !== undefined ? { text: object.text } : {}),
         ...(object.fontSize !== undefined ? { fontSize: object.fontSize } : {}),
         ...(object.color !== undefined ? { color: object.color } : {}),
         ...(object.rect !== undefined ? { rect: object.rect } : {}),
-        ...(image ? { image: { data: `${image.mimeType};base64,${image.bytes.toString("base64")}` } } : {}),
+        ...(prepared ? { image: prepared } : {}),
         ...(object.chart !== undefined ? { chart: object.chart } : {}),
         ...(object.table !== undefined ? { table: object.table } : {}),
       });
@@ -164,10 +166,12 @@ export async function editPresentationDocument(
         : slide.layout === "image" || slide.layout === "illustrated" ? [slide.imageIndex!] : []),
     ]);
     if (imageAssetIds.some((_, index) => !used.has(images.length + index))) throw new Error("每张新增配图都需在修改的页面上引用对应 imageIndex");
+    const addedImages = [];
     for (const id of imageAssetIds) {
       const image = await readPptImage(db, conversationId, id);
-      images.push({ title: `会话素材 ${id}`, data: `${image.mimeType};base64,${image.bytes.toString("base64")}` });
+      addedImages.push({ title: `会话素材 ${id}`, data: `${image.mimeType};base64,${image.bytes.toString("base64")}` });
     }
+    images.push(...await preparePresentationImages(addedImages));
   }
   let plan = structuredClone(project.plan);
   const theme = getTheme(carriedThemeId);
@@ -185,7 +189,9 @@ export async function editPresentationDocument(
     if (edit.content) {
       // 声明式：只收结构与文字，坐标与样式统一由渲染器按主题计算。
       if (!validSlideContent(edit.content, imageIndexes)) throw new Error(`第 ${edit.page} 页的 content 与本页版式不匹配，请补齐该版式需要的字段`);
-      const rendered = renderContentSlide(edit.content, plan.design ?? {}, original.sourceIds ?? [], "", undefined, edit.content.imageIndex, theme);
+      const assigned = edit.content.imageIndex === undefined
+        ? original.elements?.flatMap(element => element.type === "image" && element.id.startsWith("page-photo-") ? [element.imageIndex] : []) : [];
+      const rendered = renderContentSlide(edit.content, plan.design ?? {}, original.sourceIds ?? [], "", undefined, edit.content.imageIndex, theme, assigned);
       plan.slides[edit.page - 1] = { ...rendered.slide, notes: rendered.slide.notes || original.notes, sourceIds: original.sourceIds ?? [] };
       if (rendered.capacity.truncated.length) {
         trimmedPages.push(edit.page);
@@ -351,14 +357,14 @@ export async function convertPresentationDocument(
     ...[...indexes.entries()].map(([assetId, bound]) => ({ assetId, imageIndex: bound.imageIndex, sha256: bound.sha256 })),
   ];
   const imageSummary = mapped.length ? `已放置 ${mapped.length} 张指定配图，涉及第 ${[...new Set(mapped.map(item => item.page))].sort((a, b) => a - b).join("、")} 页。` : "";
-  const planned = await planPresentation(mind, extracted.images, design, fingerprint.digest("hex"), a.coverAssetId, a.pageCount, a.pageCountEvidence, a.style);
+  const planned = await planPresentation(mind, extracted.images, design, fingerprint.digest("hex"), a.coverAssetId, a.pageCount, a.pageCountEvidence, a.style, placements);
   if ("template" in planned) {
     const { plan: basePlan, template } = planned;
     const summary = templateSummary(template);
     const uiData = { presentation: template };
     if (!basePlan) return { ok: false, paused: true, summary: `PPT 已暂停，当前尚无可导出的正文页。${summary}`, uiData };
     const plan = placePresentationImages(basePlan, placements);
-    const images = [...extracted.images, ...(cover ? [cover] : []), ...pageAssets];
+    const images = await preparePresentationImages([...extracted.images, ...(cover ? [cover] : []), ...pageAssets]);
     const rendered = await renderAiPresentation(plan, images);
     await checkPresentation(rendered, plan);
     const bytes = await packPresentationProject(rendered, plan, images);
@@ -413,7 +419,7 @@ export async function convertPresentationDocument(
     group.push({ layout: "image", title: image.title.slice(0, 70), subtitle: "", lines: [], notes: `原导图主题图片：${image.title}`, imageIndex }); inserted.set(after, group);
   });
   presentation.slides = presentation.slides.flatMap((slide, index) => [slide, ...(inserted.get(index) ?? [])]);
-  const images: Array<{ title: string; data: string }> = [...extracted.images];
+  const catalog: Array<{ title: string; data: string }> = [...extracted.images];
   if (cover) {
     const first = presentation.slides[0]!;
     const foreground = design?.background && design.text ? design.text : "FFFFFF";
@@ -423,12 +429,13 @@ export async function convertPresentationDocument(
       elements: [
         { id: "cover-title", type: "text", x: 0.8, y: 1.15, w: 5.3, h: 2.7, text: first.title, style: { fontSize: first.title.length > 34 ? 25 : 32, bold: true, color: foreground, valign: "middle" } },
         ...(first.subtitle ? [{ id: "cover-subtitle", type: "text" as const, x: 0.8, y: 4, w: 5.3, h: 2.5, text: first.subtitle, style: { fontSize: first.subtitle.length > 80 ? 16 : 19, color: foreground } }] : []),
-        { id: "cover-image", type: "image", x: 6.55, y: 0.75, w: 5.95, h: 5.95, imageIndex: images.length, fit: "contain" },
+        { id: "cover-image", type: "image", x: 6.55, y: 2.05, w: 5.95, h: 5.95 * 9 / 16, imageIndex: catalog.length, fit: "contain" },
       ],
     };
-    images.push(cover);
+    catalog.push(cover);
   }
-  images.push(...pageAssets);
+  catalog.push(...pageAssets);
+  const images = await preparePresentationImages(catalog);
   presentation = placePresentationImages(presentation, placements);
   if (presentation.slides.length > 200) throw new Error("包含图片的 PPT 超过 200 页，请分章节转换；没有生成文件。");
   const visual = visualReview ? await visualReview(presentation, images) : { plan: presentation, summary: "未启用视觉检查" };

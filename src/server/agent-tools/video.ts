@@ -1,3 +1,4 @@
+import { videoUsesGenericImages } from "../../shared/video-modes.js";
 import { assetRef, type Conversation, type ConversationVideoRole, type GenerateVideoArgs } from "../../shared/agent-types.js";
 import type { GenerationInput, KlingMediaType, SeedanceVideoMode, VideoMediaType, WanVideoMode } from "../../shared/types.js";
 import { referenceMediaCombinationError, maxImagesForMode, referenceMediaLimits, supportedVideoModes, videoModeSpec } from "../../shared/video-modes.js";
@@ -230,7 +231,7 @@ export async function generateVideo(ctx: ToolContext, args: GenerateVideoArgs): 
       prepared.push(encoded);
     }
 
-    if (channel.adapterType === "grok-video") {
+    if (videoUsesGenericImages(channel.adapterType)) {
       // Grok 的请求体只吃 reference_images，没有首帧/尾帧的角色概念
       for (const item of prepared) {
         uploads.push({ bytes: item.bytes, mimeType: item.mimeType, fileName: item.fileName });

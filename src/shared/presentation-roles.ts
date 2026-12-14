@@ -36,7 +36,7 @@ const PREFERRED: Record<PageRole, SlideLayout[]> = {
   comparison: ["comparison", "table"],
   process: ["process", "timeline", "cards"],
   case: ["cards", "bullets"],
-  action: ["bullets", "process", "cards"],
+  action: ["cards", "process", "bullets"],
   section: ["quote", "bullets"],
   appendix: ["table", "bullets"],
 };

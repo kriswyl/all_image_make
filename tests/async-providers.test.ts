@@ -52,6 +52,14 @@ describe("状态解析", () => {
 });
 
 describe("厂商描述表", () => {
+  it("Gemini Omni 用视频任务 ID 轮询，完成时支持两种回传地址", () => {
+    const spec = asyncProviderSpec("gemini-omni-video")!;
+    expect(spec.pollPath("video_1")).toBe("/v1/videos/video_1");
+    expect(spec.extractStatus({ status: "completed" }).status).toBe("completed");
+    expect(spec.extractResults({ video_url: "https://video.example/a.mp4", download_url: "https://video.example/b.mp4" })[0]?.url)
+      .toBe("https://video.example/a.mp4");
+    expect(spec.extractResults({ download_url: "https://video.example/b.mp4" })[0]?.url).toBe("https://video.example/b.mp4");
+  });
   it("视频排队时降频，只在有完成进度时加快，快图保持自己的节奏", () => {
     const video = asyncProviderSpec("wan-video")!.polling;
     const queued = nextPollDelay(video, { status: "queued", progress: 95 });

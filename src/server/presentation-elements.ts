@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { presentationInk, presentationPanel } from "./presentation-palette.js";
+import { addPresentationImage } from "./presentation-images.js";
 type Presentation = InstanceType<typeof import("pptxgenjs").default>;
 type PresentationSlide = ReturnType<Presentation["addSlide"]>;
 
@@ -14,7 +15,7 @@ const id = z.string().regex(/^[A-Za-z0-9_-]{1,80}$/);
 const number = z.number().finite();
 const frame = { x: number.min(0), y: number.min(0), w: number.min(0), h: number.min(0) };
 export const textStyleSchema = z.object({
-  fontSize: number.min(MIN_FONT_SIZE).max(96).optional(), bold: z.boolean().optional(),
+  fontSize: number.min(MIN_FONT_SIZE).max(96).optional(), bold: z.boolean().optional(), emphasizeNumbers: z.boolean().optional(),
   color: color.optional(), align: z.enum(["left", "center", "right"]).optional(),
   valign: z.enum(["top", "middle", "bottom"]).optional(), fontFace: z.string().min(1).max(80).optional(),
   lineSpacing: z.union([number.min(0.8).max(3), number.min(12).max(120)]).optional(), margin: number.min(0).max(0.4).optional(),
@@ -91,6 +92,10 @@ export function validateElements(elements: PresentationElement[], imageCount?: n
 /** Readable content is independent of geometry, so patches can be checked without trusting the reviewer. */
 export function elementTexts(elements: PresentationElement[]): string[] {
   return elements.flatMap((element) => element.type === "text" ? [element.text] : element.type === "table" ? element.rows.flat() : element.type === "chart" ? [...element.categories, ...element.series.flatMap((series) => [series.name, ...series.values.map(String)])] : element.type === "connector" && element.label ? [element.label] : []);
+}
+
+export function splitPresentationNumbers(text: string): string[] {
+  return text.includes("\n") ? [text] : text.split(/(\d+(?:[.,]\d+)*\s*(?:[%％]|倍|亿元|万元|小时|分钟|天|个月|个点))/u);
 }
 
 /** Estimate capacity, never silently delete text or shrink below a readable floor. Actual rendering remains authoritative. */
@@ -173,10 +178,12 @@ export function renderElements(ppt: Presentation, slide: PresentationSlide, elem
     switch (element.type) {
       case "text": {
         const style = element.style ?? {};
-        slide.addText(element.text, { ...rect, fontFace: style.fontFace ?? font, fontSize: style.fontSize ?? 18, bold: style.bold, color: style.color ?? ink, align: style.align, valign: style.valign ?? "top", margin: (style.margin ?? 0) * 72, lineSpacingMultiple: style.lineSpacing === undefined ? 1.15 : style.lineSpacing <= 3 ? style.lineSpacing : undefined, lineSpacing: style.lineSpacing !== undefined && style.lineSpacing > 3 ? style.lineSpacing : undefined, breakLine: false });
+        const runs = style.emphasizeNumbers ? splitPresentationNumbers(element.text) : [element.text];
+        const text = runs.length === 1 ? element.text : runs.flatMap((value, index) => value ? [{ text: value, options: { bold: index % 2 === 1 || style.bold } }] : []);
+        slide.addText(text, { ...rect, fontFace: style.fontFace ?? font, fontSize: style.fontSize ?? 18, bold: style.bold, color: style.color ?? ink, align: style.align, valign: style.valign ?? "top", margin: (style.margin ?? 0) * 72, lineSpacingMultiple: style.lineSpacing === undefined ? 1.15 : style.lineSpacing <= 3 ? style.lineSpacing : undefined, lineSpacing: style.lineSpacing !== undefined && style.lineSpacing > 3 ? style.lineSpacing : undefined, breakLine: false });
         break;
       }
-      case "image": slide.addImage({ ...rect, data: images[element.imageIndex]!.data, sizing: { type: element.fit ?? "contain", w: element.w, h: element.h } }); break;
+      case "image": addPresentationImage(slide, images[element.imageIndex]!.data, rect, element.fit, element.id); break;
       case "shape": slide.addShape(ppt.ShapeType[element.shape], { ...rect, ...(element.fill ? { fill: { color: element.fill } } : { fill: { color: "FFFFFF", transparency: 100 } }), line: { color: element.line?.color ?? element.fill ?? accent, width: element.line?.width ?? 1 }, ...(element.shape === "roundRect" ? { rectRadius: 0.12 } : {}) }); break;
       case "table": {
         const rows = element.rows.map((row, index) => {

@@ -1,8 +1,9 @@
+import { imageSize } from "image-size";
 import path from "node:path";
 import fs from "node:fs";
 import type { AppDatabase } from "../db.js";
 import { AppError } from "../tasks.js";
-import { assetAbsolutePath, readThumbBytes } from "../vision.js";
+import { assetAbsolutePath, readAssetPreview, readThumbBytes } from "../vision.js";
 import { revealFolder, removeStoredFiles } from "./files.js";
 import { ok, fail, asyncHandler, routeParam } from "./http.js";
 import type { Express } from "express";
@@ -53,6 +54,27 @@ export function registerAssetRoutes(app: Express, db: AppDatabase) {
     const files = db.deletePublicAsset(id);
     await removeStoredFiles(files, [], db.inputsDir);
     res.json(ok({ deleted: true }));
+  }));
+
+  app.get("/api/assets/:id/preview", asyncHandler(async (req, res) => {
+    const asset = db.getAsset(routeParam(req.params.id));
+    if (!asset || !["image/jpeg", "image/png", "image/webp"].includes(asset.mimeType)) {
+      throw new AppError("PREVIEW_UNAVAILABLE", "预览不可用", 404);
+    }
+    const bytes = await readAssetPreview(db, asset);
+    if (!bytes) throw new AppError("PREVIEW_UNAVAILABLE", "预览暂不可用", 404);
+    res.type("image/webp").set("Cache-Control", "public, max-age=31536000, immutable").send(bytes);
+  }));
+
+  app.get("/api/assets/:id/dimensions", asyncHandler(async (req, res) => {
+    const asset = db.getAsset(routeParam(req.params.id));
+    const file = asset?.mimeType.startsWith("image/") && assetAbsolutePath(db, asset);
+    if (!file) throw new AppError("ASSET_NOT_IMAGE", "图片不可用", 404);
+    const dimensions = await new Promise<{ width?: number; height?: number }>((resolve, reject) => {
+      imageSize(file, (error, value) => error ? reject(error) : resolve(value ?? {}));
+    }).catch(() => null);
+    if (!dimensions?.width || !dimensions.height) throw new AppError("DIMENSIONS_UNAVAILABLE", "图片尺寸不可用", 404);
+    res.json(ok({ width: dimensions.width, height: dimensions.height }));
   }));
 
   app.get("/api/assets/:id/thumb", asyncHandler(async (req, res) => {

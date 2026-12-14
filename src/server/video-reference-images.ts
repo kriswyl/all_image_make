@@ -51,10 +51,11 @@ function videoImageSlots(adapter: DbChannel["adapterType"], input: GenerationInp
       if (Object.hasOwn(input.rawParameters ?? {}, "contents")) return rawImageSlots(input.rawParameters?.contents, klingImageRole);
       return (input.klingVideoMedia ?? []).filter(({ type }) => klingImageRole(type)).map((item) => imageSlot(item, item.type));
     }
-    case "grok-video": {
-      if (Object.hasOwn(input.rawParameters ?? {}, "reference_images")) return rawImageSlots(input.rawParameters?.reference_images, () => "reference_image");
+    case "grok-video":
+    case "gemini-omni-video": {
+      if (adapter === "grok-video" && Object.hasOwn(input.rawParameters ?? {}, "reference_images")) return rawImageSlots(input.rawParameters?.reference_images, () => "reference_image");
       return referenceImages(input).map((image) => ({
-        role: "reference_image",
+        role: adapter === "gemini-omni-video" ? "first_frame" : "reference_image",
         get url() { return imageDataUrl(image); },
         set url(url) {
           const comma = url.indexOf(",");

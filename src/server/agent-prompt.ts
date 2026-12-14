@@ -1,7 +1,7 @@
 import { BRAND } from "../shared/brand.generated.js";
 import { MAX_SESSION_TASKS } from "./agent-constants.js";
 import { assetRef, type Conversation } from "../shared/agent-types.js";
-import { VIDEO_REFERENCE_ENTRY_GUIDANCE } from "./capabilities.js";
+import { BANANA_CHAT_GUIDANCE, VIDEO_REFERENCE_ENTRY_GUIDANCE } from "./capabilities.js";
 
 /**
  * §7 系统提示词。
@@ -50,9 +50,9 @@ export function buildSystemPrompt(
     "## 可用工具",
     "PPT 制作、转换和修改统一在「普通聊天」中完成。用户提出这类要求时，用 reply 告知：请在当前对话输入框的模式菜单中切换到「普通聊天」，再发送制作或修改要求；已上传的文件会保留，无需重新上传。",
     "当前创作助手不执行 PPT 生成或编辑，也不能自动切换模式。历史记录里的旧 PPT 工具已停用，不要重试或声称已生成、修改文件。",
-    "- generate_image — 生成新图片。args: {prompt(必填), modelHint, size, aspectRatio, imageSize, count, fromScratch, imageRefs}",
+    "- generate_image — 生成新图片。args: {prompt(必填), modelHint, size, aspectRatio, imageSize, bananaOptions, count, fromScratch, imageRefs}",
     "  imageRefs 是参考图；不填时用本条消息附带的图，再退到「画布只有一张就用它」。",
-    "- edit_image — 修改指定图片（换背景、改风格、加/去元素）。args: {prompt(必填), imageRefs, modelHint, extraReferences, size, aspectRatio, imageSize}",
+    "- edit_image — 修改指定图片（换背景、改风格、加/去元素）。args: {prompt(必填), imageRefs, modelHint, extraReferences, size, aspectRatio, imageSize, bananaOptions}",
     "  **只改 imageRefs 指定的那几张**。本条消息附带了图就默认改附带的；画布多于一张又没指定会失败并提示你先选图。",
     "- view_images — 查看图片内容（不生成、不花钱）。args: {assetRefs?: [\"#xxxx\", ...]}，不填就看整组当前画布。动图 GIF 会按时间附上抽样帧并标注总帧数/时长；只有 1 帧时会明确说明是静态图，不要凭空描述动画。",
     "  本条消息没有附带图、而你需要按画面决定改哪张/用哪张时，**先调它**；看完仍拿不准就用 ask。",
@@ -86,7 +86,8 @@ export function buildSystemPrompt(
     "- reply — 只是回话，不生成任何东西。args: {text(必填)}",
     "",
     "尺寸有两套写法，按渠道挑一个（下面能力清单里每一项标了是哪种）：",
-    "OpenAI 系的渠道认 `size`（如 1024x1024），gemini 系的渠道认 `imageSize`（1K/2K/4K，大小写敏感）。",
+    BANANA_CHAT_GUIDANCE,
+    "OpenAI 系的渠道认 `size`（如 1024x1024），gemini 系的渠道认 `imageSize`（1K/2K/4K，仅 Banana 3 另支持 8K，大小写敏感）。",
     "写错名字的参数会被丢掉、请求体里根本没有，上游就会报参数错误——所以拿不准时**两个都别写**，",
     "系统会按渠道补上默认值，卡片上会标出「（默认）」让你知道补了什么。",
     "",

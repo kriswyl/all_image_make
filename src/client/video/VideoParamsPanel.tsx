@@ -1,3 +1,4 @@
+import { SelectField } from "../ui/SelectMenu";
 import { useRef } from "react";
 import { createPortal } from "react-dom";
 import type { VideoCapability } from "../../shared/video-capabilities";
@@ -201,14 +202,14 @@ export function VideoParamsPanel(props: VideoParamsPanelProps) {
         {isMotion ? (
           <div className="vstudio-field">
             <label htmlFor="vstudio-orientation">角色朝向</label>
-            <select
+            <SelectField ariaLabel="角色朝向"
               id="vstudio-orientation"
               value={draft.orientation}
-              onChange={(event) => onChange({ orientation: event.target.value as KlingCharacterOrientation })}
+              onChange={selected => onChange({ orientation: selected as KlingCharacterOrientation })}
             >
               <option value="video">跟随参考视频（≤30 秒）</option>
               <option value="image">跟随角色图片（≤10 秒）</option>
-            </select>
+            </SelectField>
           </div>
         ) : null}
         {caps.supportsSeed ? (

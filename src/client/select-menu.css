@@ -63,7 +63,7 @@
 
 .select-menu-popover {
   position: fixed;
-  z-index: 200;
+  z-index: 1100;
   max-height: 300px;
   padding: 4px;
   overflow-y: auto;
@@ -99,6 +99,7 @@
 .select-menu-option:hover,
 .select-menu-option.is-active { color: var(--ink); background: var(--surface-soft); }
 .select-menu-option.is-selected { color: var(--ink); font-weight: 600; }
+.select-menu-option:disabled { opacity: .5; cursor: not-allowed; background: transparent; }
 .select-menu-empty {
   margin: 0;
   padding: 10px;

@@ -7,7 +7,7 @@ import { checkPresentation } from "./presentation-check.js";
 import { checkPresentationContract, type RequirementVerdict } from "./presentation-contract-check.js";
 import { elementTexts } from "./presentation-elements.js";
 import { packPresentationProject, readPresentationProject } from "./presentation-project.js";
-import { placePresentationImages, renderContentSlide, slideContentSchema, validSlideContent } from "./presentation-templates.js";
+import { renderContentSlide, slideContentSchema, validSlideContent } from "./presentation-templates.js";
 import { reviewPresentationSamples } from "./presentation-workflow.js";
 import { requestWorkflowObject, type StructuredWorkflowCall } from "./structured-workflow.js";
 import { reviewRenderedPresentation } from "./presentation-visual-review.js";
@@ -166,8 +166,8 @@ export async function revisePresentation(
     (imageIndex === undefined || value.layout === "bullets" || value.layout === "image"));
   if (!page) throw new Error(`第 ${number} 页未能补做，原版本仍可下载`);
   // D2：补做页必须沿用整稿主题，否则单页会和其余页面不同皮肤。
-  const { slide, overflow, capacity } = renderContentSlide(page, plan.design ?? {}, old.sourceIds, source, undefined, imageIndex, getTheme(report.theme?.id));
-  const updatedPlan = placePresentationImages({ ...plan, slides: plan.slides.map((item, index) => index === number - 1 ? slide : item) }, mapped);
+  const { slide, overflow, capacity } = renderContentSlide(page, plan.design ?? {}, old.sourceIds, source, undefined, imageIndex, getTheme(report.theme?.id), mapped.map(item => item.imageIndex));
+  const updatedPlan = { ...plan, slides: plan.slides.map((item, index) => index === number - 1 ? slide : item) };
   const rendered = await renderAiPresentation(updatedPlan, images);
   await checkPresentation(rendered, updatedPlan);
   const bytes = await packPresentationProject(rendered, updatedPlan, images);

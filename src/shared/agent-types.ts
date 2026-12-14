@@ -1,3 +1,4 @@
+import type { ImageOutputFormat } from "./image-formats.js";
 /**
  * 对话式 Agent 的类型定义（AGENT_PLAN.md §5、§8、§14）。
  *
@@ -8,6 +9,9 @@
 import { MAX_REFERENCE_IMAGES, type Asset } from "./types.js";
 import { MAX_IMAGE_GENERATION_REFERENCES } from "./image-reference-limits.js";
 import type { BoardDelta } from "./board.js";
+import type { ImageComplexity } from "./gpt-image-parameters.js";
+import type { BananaOptions } from "./gemini-image.js";
+import type { SeedreamOptions } from "./seedream.js";
 
 export type ConversationStatus =
   | "idle"
@@ -243,14 +247,18 @@ export interface GenerateImageArgs {
   size?: string;
   aspectRatio?: string;
   /**
-   * gemini 系站点的输出尺寸（1K / 2K / 4K，大小写敏感）。
+   * gemini 系站点的输出尺寸（1K / 2K / 4K，Banana 3 另支持 8K，大小写敏感）。
    * 和 `size` 并存是因为两者的适用面不同：OpenAI 系认 `size`，gemini 系只认这个。
    * 没给值时服务端会按渠道补默认值（见 TaskRunner.resolveImageSize）。
    */
   imageSize?: string;
   count?: number;
+  quality?: string;
+  complexity?: ImageComplexity | null;
+  seedreamOptions?: SeedreamOptions;
+  bananaOptions?: BananaOptions;
   /** 输出格式；GIF 仅 gpt-image-2.6 edits 链路支持 */
-  outputFormat?: "png" | "jpeg" | "webp" | "gif";
+  outputFormat?: ImageOutputFormat;
   /** true 表示不带参考图，纯粹重画 */
   fromScratch?: boolean;
   /**
@@ -279,7 +287,11 @@ export interface EditImageArgs {
   size?: string;
   aspectRatio?: string;
   imageSize?: string;
-  outputFormat?: "png" | "jpeg" | "webp" | "gif";
+  quality?: string;
+  complexity?: ImageComplexity | null;
+  seedreamOptions?: SeedreamOptions;
+  bananaOptions?: BananaOptions;
+  outputFormat?: ImageOutputFormat;
 }
 
 /** 看画布/会话里图片的缩略图。不生成、不花钱，由 Agent 主循环直接处理 */
@@ -585,6 +597,7 @@ export interface Conversation {
   /** 无限画布线程指向的板 id；普通对话为 null */
   boardId: string | null;
   workspaceId?: string;
+  projectId?: string;
   brainChannelId: string;
   brainModel: string;
   /**
@@ -751,6 +764,7 @@ export type AgentStreamEvent =
 /** 新建会话时可以指定的东西，全部可选，缺省走设置里的全局默认 */
 export interface ConversationInput {
   workspaceId?: string;
+  projectId?: string;
   title?: string;
   brainChannelId?: string;
   brainModel?: string;

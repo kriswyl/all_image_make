@@ -1832,6 +1832,13 @@ input[type="checkbox"]:disabled { opacity: .5; cursor: not-allowed; }
 .model-picker-option-logo { display: grid; place-items: center; width: 24px; height: 24px; }
 .model-picker-option-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .model-picker-option-channel { color: var(--muted); font-size: 11px; white-space: nowrap; }
+.model-picker-menu.is-portaled .model-picker-option { grid-template-columns: 24px minmax(0, 1fr) fit-content(40%) 16px; }
+.model-picker-menu.is-portaled :is(.model-picker-option-name, .model-picker-option-channel) {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.45;
+}
 .model-picker-check { color: var(--ink); }
 
 .chat-caps { position: relative; font-size: 12px; }
@@ -2050,7 +2057,7 @@ input[type="checkbox"]:disabled { opacity: .5; cursor: not-allowed; }
 .confirm-field em { font-style: normal; font-size: 11px; }
 /* 渠道的合法区间：写在输入框旁边，省得用户靠试错去撞 */
 .confirm-field-range { color: var(--muted-soft); }
-.confirm-field select { width: auto; min-height: 32px; padding: 0 6px; font-size: 12.5px; }
+.confirm-field .select-menu-trigger.param-select { width: auto; height: 32px; padding: 0 8px; font-size: 12.5px; }
 .confirm-check { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); cursor: pointer; }
 .confirm-check input { width: 15px; height: 15px; min-height: 0; accent-color: var(--accent); }
 /* 视频确认卡上的选图：哪几张、谁是首帧/尾帧/参考图，一眼可见 */
@@ -2799,15 +2806,6 @@ html.tauri-window.is-maximized .ink-onboarding {
   font-size: 0.92em;
   line-height: 1.6;
 }
-.chat-code-block { max-width: 100%; margin: 12px 0; overflow: hidden; border: 1px solid var(--line); border-radius: 9px; background: var(--surface-soft); }
-.chat-code-toolbar, .chat-html-preview > div { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 7px 10px; color: var(--muted); font-size: 12px; border-bottom: 1px solid var(--line); }
-.chat-code-toolbar > div { display: flex; gap: 5px; }
-.chat-code-toolbar button, .chat-html-preview button { display: inline-flex; align-items: center; gap: 5px; padding: 4px 8px; color: var(--ink-soft); background: var(--surface); border: 1px solid var(--line); border-radius: 6px; cursor: pointer; }
-.chat-code-toolbar button:hover, .chat-html-preview button:hover { color: var(--ink); border-color: var(--line-strong); }
-.chat-bubble-assistant .chat-code-block pre { max-height: 480px; margin: 0; border-radius: 0; }
-.chat-code-error { display: block; padding: 6px 10px; color: var(--coral-ink); }
-.chat-html-preview { border-top: 1px solid var(--line); }
-.chat-html-preview iframe { display: block; width: 100%; height: 480px; border: 0; background: white; }
 .chat-bubble-assistant table { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; }
 .chat-bubble-assistant th, .chat-bubble-assistant td { border: 1px solid var(--line-strong); padding: 6px 10px; }
 
@@ -2834,7 +2832,7 @@ html.tauri-window.is-maximized .ink-onboarding {
 .chat-web-settings-entry { margin: 10px 0; }
 .chat-web-settings fieldset { min-width: 0; margin: 8px 0 0; padding: 10px; border: 1px solid var(--line); border-radius: 8px; }
 .chat-web-settings label:not(.chat-web-key) { justify-content: space-between; }
-.chat-web-settings select { width: auto; height: 29px; font-size: 12px; }
+.chat-web-settings .select-menu-trigger.param-select { width: auto; height: 29px; font-size: 12px; }
 .chat-web-settings .chat-web-key { align-items: stretch; flex-direction: column; }
 .chat-web-settings .chat-web-key input { width: 100%; }
 .chat-web-settings small { color: var(--muted); }
@@ -2877,7 +2875,7 @@ html.tauri-window.is-maximized .ink-onboarding {
 
 /* 风格模板选择器与弹窗 */
 .style-preset-field { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; }
-.style-preset-field select { flex: 1; min-width: 0; }
+.style-preset-field .select-menu-trigger { flex: 1; min-width: 0; }
 .style-preset-manage { flex: 0 0 auto; padding: 4px 8px; font-size: 11px; color: var(--muted); background: transparent; border: 1px solid var(--line); border-radius: 6px; cursor: pointer; }
 .style-preset-manage:hover { color: var(--ink); border-color: var(--line-strong); }
 .board-style-field { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }

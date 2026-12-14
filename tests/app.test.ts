@@ -26,6 +26,30 @@ afterEach(async () => {
 });
 
 describe("generation API", () => {
+  it("同名 Gemini 渠道只向画布提供实际保存且启用的模型", async () => {
+    const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "board-channel-sync-"));
+    const { app, context } = createApp({ dataDir });
+    cleanups.push(() => { context.db.close(); return fs.rm(dataDir, { recursive: true, force: true }); });
+    const { findProviderPreset } = await import("../src/shared/provider-presets");
+    const preset = findProviderPreset("tiantoken-gemini")!;
+    const models = preset.units[0]!.models;
+    const input = { name: "Gemini", baseUrl: preset.baseUrl, adapterType: "gemini-content" as const,
+      authType: "bearer" as const, authHeaderName: "", secretEnv: "", endpoint: "/v1beta/models/{model}:generateContent",
+      models, allowPrivateNetwork: false, enabled: true };
+    const first = context.db.saveChannel(input);
+    const second = context.db.saveChannel({ ...input, models: models.slice(0, -2) });
+    const list = async () => {
+      const response = await request(app).get("/api/agent/capabilities").expect(200);
+      return response.body.data.aliases.filter((a: { model: string }) => a.model === "gemini-nano-banana-3")
+        .map((a: { channelId: string }) => a.channelId);
+    };
+    expect(await list()).toEqual([first.id]);
+    context.db.saveChannel(input, second.id);
+    expect((await list()).sort()).toEqual([first.id, second.id].sort());
+    context.db.saveChannel({ ...input, enabled: false }, first.id);
+    expect(await list()).toEqual([second.id]);
+  });
+
   it("任务写库失败时清理已保存的参考图和蒙版", async () => {
     const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "task-input-rollback-"));
     const { context } = createApp({ dataDir });

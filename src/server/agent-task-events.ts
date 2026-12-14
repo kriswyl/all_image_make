@@ -13,6 +13,7 @@ import type { NativeMediaConfirmation } from "./chat-tools/native-image.js";
 import { taskKindFor } from "../shared/types.js";
 import { sunoResultLabel } from "../shared/suno.js";
 import { midjourneyUsableButtons } from "../shared/midjourney.js";
+import { splitResultNotice } from "./agent-tools/banana-image.js";
 import { auditParameters } from "./diagnose.js";
 
 export interface TaskEventHost {
@@ -77,7 +78,9 @@ export function handleTaskEvent(host: TaskEventHost, event: TaskEvent): void {
   const summary = conversation.kind === "board" && boardRef
     ? ok ? `画布节点 ${boardRef} 的${kind === "image" ? "图片" : kind === "video" ? "视频" : "音频"}任务已完成，结果将由画布回填。` : `画布节点 ${boardRef} 的生成失败：${event.task.errorMessage ?? event.task.errorCode ?? "上游没有返回结果"}`
     : ok && produced
-    ? label === "配音"
+    ? kind === "image" && pending.toolResult?.data?.bananaSplit === true
+      ? `${splitResultNotice(producedAssets.length)}产物 ${assetRef(produced.id)}。`
+    : label === "配音"
       ? `配音完成${produced.duration ? `，约 ${produced.duration.toFixed(1)} 秒` : ""}，已保存 ${assetRef(produced.id)}。`
       : kind === "audio"
         ? `${label}生成完成，共 ${producedAssets.length} ${label === "音效" ? "条" : "首"}${titles.length ? `：${titles.join(" / ")}` : ""}。${event.task.remoteMeta?.suno?.warning ?? ""}`

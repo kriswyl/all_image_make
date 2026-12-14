@@ -16,6 +16,7 @@ import type { VideoOverviewFrames } from "../shared/media-review";
 import type { VideoTaskReuse } from "../shared/video-reuse";
 import type { ChatWebSettings, ChatWebSettingsPatch } from "../shared/chat-web";
 import type { ImageSkillChat, ImageSkillChatInput, ImageSkillRun, SampleField, SavedImageSkill } from "../shared/skills";
+import type { ProjectItemKind, LocalProject, LocalProjectWithBoards } from "../shared/projects";
 import type { LocalWorkspace, WorkspaceSkillInfo } from "../shared/local-workspace";
 import { withReferenceMediaType } from "./media-files";
 
@@ -121,6 +122,14 @@ function skillPath(conversationId: string) {
 }
 
 export const api = {
+  projects: () => request<LocalProjectWithBoards[]>("/api/projects"),
+  createProject: (name: string) => request<LocalProject>("/api/projects", { method: "POST", body: JSON.stringify({ name }) }),
+  updateProject: (id: string, patch: { name?: string; archived?: boolean }) => request<LocalProject>(`/api/projects/${encodeURIComponent(id)}`, {
+    method: "PATCH", body: JSON.stringify(patch),
+  }),
+  moveProjectItem: (kind: ProjectItemKind, id: string, projectId: string | null) => request<{ projectId: string | null }>(
+    `/api/projects/assignments/${kind}/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify({ projectId }) },
+  ),
   localWorkspaces: () => request<LocalWorkspace[]>("/api/local-workspaces"),
   addLocalWorkspace: (directory: string) => request<LocalWorkspace>("/api/local-workspaces", { method: "POST", body: JSON.stringify({ directory }) }),
   removeLocalWorkspace: (id: string) => request<{ detached: boolean }>(`/api/local-workspaces/${encodeURIComponent(id)}`, { method: "DELETE", body: "{}" }),
@@ -166,7 +175,6 @@ export const api = {
     if (!response.ok) throw new Error("原素材无法读取，请选择文件");
     return response.blob();
   },
-  createHtmlPreview: (html: string) => request<{ id: string }>("/api/html-previews", { method: "POST", body: JSON.stringify({ html }) }),
   generateWithReferenceVideo: (input: GenerationInput, file: File) => {
     const form = new FormData();
     form.append("payload", JSON.stringify(input));
@@ -441,7 +449,7 @@ export const api = {
   // ── 无限画布（FREE_CANVAS_PLAN.md） ───────────────────────────────────────
   boards: () => request<BoardSummary[]>("/api/boards"),
   board: (id: string) => request<BoardView>(`/api/boards/${id}`),
-  createBoard: (input: { title?: string } = {}) => request<BoardView>("/api/boards", {
+  createBoard: (input: { title?: string; projectId?: string } = {}) => request<BoardView>("/api/boards", {
     method: "POST",
     body: JSON.stringify(input),
   }),
@@ -572,6 +580,8 @@ export const api = {
       size?: string;
       imageSize?: string;
       quality?: string;
+      complexity?: GenerationInput["complexity"];
+      seedreamOptions?: GenerationInput["seedreamOptions"];
       count?: number;
       videoMode?: BoardVideoMode;
       durationSeconds?: number;
@@ -605,13 +615,17 @@ export const api = {
       { method: "POST" },
     ),
   boardAssets: (id: string) => request<Asset[]>(`/api/boards/${id}/assets`),
+  boardProjectAssets: (id: string, options: { kind: string; query: string; offset: number }) => {
+    const query = new URLSearchParams({ kind: options.kind, q: options.query, offset: String(options.offset) });
+    return request<{ items: Asset[]; hasMore: boolean }>(`/api/boards/${encodeURIComponent(id)}/project-assets?${query}`);
+  },
   linkBoardAsset: (id: string, assetId: string) => request<Asset>(`/api/boards/${id}/assets/${assetId}/link`, { method: "POST" }),
-  addAssetsToBoard: (id: string, items: Array<{ assetId: string; title?: string; prompt?: string }>) =>
+  addAssetsToBoard: (id: string, items: Array<{ assetId: string; title?: string; prompt?: string }>, source?: "project") =>
     request<{
       board: BoardView;
       added: Array<{ assetId: string; nodeRef: string }>;
       skipped: number;
-    }>(`/api/boards/${id}/bridge/assets`, {
+    }>(`/api/boards/${id}/${source === "project" ? "project-assets/insert" : "bridge/assets"}`, {
       method: "POST",
       body: JSON.stringify({ items }),
     }),
@@ -690,6 +704,12 @@ export const api = {
     }),
 
   assetUrl: (url: string) => apiUrl(url),
+  assetThumbnail: (asset: Asset) => {
+    const url = asset.mimeType === "image/svg+xml" ? asset.url : asset.thumbUrl;
+    return url ? apiUrl(url) : null;
+  },
+  assetDimensions: (id: string, signal?: AbortSignal) =>
+    request<{ width: number; height: number }>(`/api/assets/${encodeURIComponent(id)}/dimensions`, { signal }),
   assetAsFile: async (asset: Pick<Asset, "url" | "mimeType" | "fileName">, signal?: AbortSignal) => {
     const response = await fetch(apiUrl(asset.url), signal ? { signal } : undefined);
     if (!response.ok) throw new Error(`读取素材失败：HTTP ${response.status}`);

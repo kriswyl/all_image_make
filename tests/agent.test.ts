@@ -362,11 +362,11 @@ describe("conversational turn, end to end", () => {
     const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "image-relay-agent-e2e-"));
     const { app, context } = createApp({ dataDir });
     cleanups.push(() => { context.db.close(); return fs.rm(dataDir, { recursive: true, force: true }); });
-    const preview = await request(app).post("/api/html-previews").send({ html: "<script>document.body.textContent='ok'</script>" }).expect(200);
-    const rendered = await request(app).get(`/api/html-previews/${preview.body.data.id}`).expect(200);
+    const rendered = await request(app).get("/api/artifact-frame").expect(200);
     expect(rendered.headers["content-security-policy"]).toContain("sandbox allow-scripts");
     expect(rendered.headers["content-security-policy"]).toContain("default-src 'none'");
-    expect(rendered.text).toContain("document.body.textContent");
+    expect(rendered.text).toContain("frame.srcdoc");
+    expect(rendered.text).not.toContain("allow-same-origin");
 
     const brain = (await request(app).post("/api/channels").send({
       name: "Brain", baseUrl: base, adapterType: "openai-chat", authType: "bearer",

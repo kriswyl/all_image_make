@@ -1,3 +1,4 @@
+import { SelectField } from "../ui/SelectMenu";
 import { useEffect, useState } from "react";
 import { CHAT_WEB_PROVIDERS, chatWebProviderLabels, type ChatWebProvider, type ChatWebSettings as WebSettings } from "../../shared/chat-web";
 import { api } from "../api";
@@ -41,9 +42,9 @@ export function ChatWebSettings({ disabled }: { disabled?: boolean }) {
     {error ? <small role="alert">{error}</small> : null}
     {settings ? <fieldset disabled={disabled || busy} onChange={() => setSaved(false)}>
       <label>首选服务
-        <select aria-label="首选联网服务" value={settings.preferred} onChange={event => setSettings({ ...settings, preferred: event.target.value as ChatWebProvider })}>
+        <SelectField ariaLabel="首选联网服务" value={settings.preferred} onChange={selected => setSettings({ ...settings, preferred: selected as ChatWebProvider })}>
           {CHAT_WEB_PROVIDERS.map(provider => <option key={provider} value={provider} disabled={provider === "tavily" && !canUseTavily}>{chatWebProviderLabels[provider]}</option>)}
-        </select>
+        </SelectField>
       </label>
       <label>首选失败时切换
         <input type="checkbox" checked={settings.fallback} disabled={!canUseTavily} onChange={event => setSettings({ ...settings, fallback: event.target.checked })} />

@@ -8,9 +8,12 @@ import type {
 import type { BoardApplyArgs, BoardGenerateArgs, BoardReadArgs } from "../shared/board-ops.js";
 import { canvasTemplateInputSchema, type CanvasTemplateInput } from "../shared/canvas-template.js";
 import { imageOutputFormatSchema } from "../shared/image-formats.js";
+import { EXTENDED_IMAGE_QUALITIES, IMAGE_COMPLEXITIES } from "../shared/gpt-image-parameters.js";
+import { seedreamOptionsSchema } from "../shared/seedream.js";
 import { storyboardProjectDataSchema } from "../shared/storyboard-project.js";
 import { applyStyleSuffix } from "../shared/style-presets.js";
-import { IMAGE_SIZE_VALUES, MAX_CANVAS_IMAGES, MAX_REFERENCE_IMAGES } from "../shared/types.js";
+import { BANANA_3_SIZES, bananaOptionsSchema } from "../shared/gemini-image.js";
+import { MAX_CANVAS_IMAGES, MAX_REFERENCE_IMAGES } from "../shared/types.js";
 import { MAX_IMAGE_GENERATION_REFERENCES } from "../shared/image-reference-limits.js";
 import { SEEDANCE_LIMITS } from "../shared/seedance-capabilities.js";
 import { resolveCanvasRefs } from "./agent-tools/assets.js";
@@ -34,15 +37,22 @@ export { resolveVideoSelection, roleLabel, type VideoSelection } from "./agent-t
 export { VIDEO_DEFAULTS } from "../shared/video-capabilities.js";
 
 const nonEmpty = (max: number) => z.string().trim().min(1).max(max);
+const imageModelParameters = {
+  imageSize: z.enum(BANANA_3_SIZES).optional().describe("Gemini 使用 1K / 2K / 4K，仅 Banana 3 另支持 8K；分层 SVG 仅 1K / 2K。GPT Image 使用 size。"),
+  bananaOptions: bananaOptionsSchema.optional().describe("仅 Banana 3：transparent 透明背景，googleSearch 谷歌搜索。需参考图的 layers：split 拆成多张独立图片（非拼贴），svg 分层 SVG。只提交一次。"),
+  quality: z.enum(EXTENDED_IMAGE_QUALITIES).optional().describe("图像渲染质量。xhigh 和 max 用于 GPT Image 2.5/2.6。"),
+  complexity: z.enum(IMAGE_COMPLEXITIES).nullable().optional().describe("GPT Image 2.5/2.6 的提示词规划复杂度，null 使用默认。"),
+  seedreamOptions: seedreamOptionsSchema.optional().describe("豆包 Seedream 专用。5.5 标准提示词优化，透明背景可文生图。5.0 Pro 透明背景需单张带透明像素的 PNG，可选极速优化。图层分解只传一张图，按返回张数计费。maxLayerImages/textRecognition 仅限 5.5 拆层。"),
+};
 
 export const generateImageSchema = z.object({
+  ...imageModelParameters,
   prompt: nonEmpty(20000),
   modelHint: z.string().trim().max(80).optional(),
   size: z.string().trim().max(60).optional().describe("OpenAI 图片渠道用宽x高，例如 2048x1536。"),
   aspectRatio: z.string().trim().max(20).optional().describe("宽高比参数。GPT Image 使用 size；用户未指定比例时留空。"),
   // gemini 系站点只认 `imageSize`，OpenAI 系只认 `size`；两个都留着，由适配器各取所需。
   // 这里用 enum 而不是自由字符串：值和上游一样大小写敏感，写错等于没写。
-  imageSize: z.enum(IMAGE_SIZE_VALUES).optional().describe("Gemini 图像渠道使用 1K / 2K / 4K，GPT Image 使用 size。"),
   count: z.coerce.number().int().min(1).max(8).optional(),
   fromScratch: looseBoolean(),
   outputFormat: imageOutputFormatSchema.optional()
@@ -51,6 +61,7 @@ export const generateImageSchema = z.object({
 });
 
 export const editImageSchema = z.object({
+  ...imageModelParameters,
   prompt: nonEmpty(20000),
   modelHint: z.string().trim().max(80).optional(),
   imageRefs: z.array(z.string().trim().min(1).max(80)).max(MAX_IMAGE_GENERATION_REFERENCES).optional(),
@@ -58,7 +69,6 @@ export const editImageSchema = z.object({
   // 改图照样能定输出尺寸：改完的画面未必沿用原图的形状
   size: z.string().trim().max(60).optional().describe("OpenAI 图片渠道用宽x高，例如 2048x1536。"),
   aspectRatio: z.string().trim().max(20).optional().describe("宽高比参数。GPT Image 使用 size；用户未要求改变比例时留空。"),
-  imageSize: z.enum(IMAGE_SIZE_VALUES).optional().describe("Gemini 图像渠道使用 1K / 2K / 4K，GPT Image 使用 size。"),
   outputFormat: imageOutputFormatSchema.optional()
     .describe("输出格式。gif/svg 需要上游模型支持；gif 可用 frame_count / frame_duration_ms 控制帧数与每帧时长，是否多帧最终由模型决定，不要凭后缀判断动没动，需用 view_images 查看帧数和抽样帧。"),
 });

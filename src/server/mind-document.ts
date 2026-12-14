@@ -5,6 +5,7 @@ import pptxgen from "pptxgenjs";
 import { z } from "zod";
 import { AppError } from "./tasks.js";
 import { presentationInk } from "./presentation-palette.js";
+import { addPresentationImage } from "./presentation-images.js";
 import { designSchema, elementSchema, slideBoxSchema, resolveElements, validateElements, renderElements, MAX_SLIDES, MAX_LEGACY_LINES, type PresentationElement, type ElementSlide } from "./presentation-elements.js";
 
 export type DocumentNode = { title: string; notes: string; children: DocumentNode[]; id?: string; image?: string; imageDescription?: string };
@@ -192,12 +193,12 @@ export async function renderAiPresentation(plan: AiPresentation, images: Array<{
       if (item.subtitle) slide.addText(item.subtitle, { x: 0.8, y: 1.45, w: 11.7, h: 0.55, fontFace: font, fontSize: 17, color: accent, margin: 0, fit: "shrink" });
       const y = item.subtitle ? 2.25 : 1.7;
       item.lines.forEach((line, i) => slide.addText(line, { x: 0.9, y: y + i * 1.05, w: 5.25, h: 0.9, fontFace: font, fontSize: 18, color: dark, margin: 0, fit: "shrink", valign: "middle" }));
-      slide.addImage({ data: image.data, x: 6.6, y, w: 5.75, h: 4.5, sizing: { type: "contain", w: 5.75, h: 4.5 } });
+      addPresentationImage(slide, image.data, { x: 6.6, y, w: 5.75, h: 4.5 });
     } else if (item.layout === "image") {
       const image = item.imageIndex === undefined ? undefined : images[item.imageIndex];
       if (!image) throw new Error("PPT 图片素材缺失");
       slide.addText(item.title, { x: 0.8, y: 0.45, w: 11.7, h: 0.8, fontFace: font, fontSize: 26, bold: true, color: dark, margin: 0, fit: "shrink" });
-      slide.addImage({ data: image.data, x: 0.8, y: 1.45, w: 11.7, h: 5.3, sizing: { type: "contain", w: 11.7, h: 5.3 } });
+      addPresentationImage(slide, image.data, { x: 0.8, y: 1.45, w: 11.7, h: 5.3 });
     } else {
       slide.addText(item.title, { x: 0.8, y: 0.55, w: 11.7, h: 1.15, fontFace: font, fontSize: item.title.length > 36 ? 24 : 29, bold: true, color: dark, margin: 0, valign: "middle", fit: "shrink" });
       if (item.subtitle) slide.addText(item.subtitle, { x: 0.82, y: 1.8, w: 11.2, h: 0.55, fontFace: font, fontSize: 17, color: accent, margin: 0, valign: "middle", fit: "shrink" });

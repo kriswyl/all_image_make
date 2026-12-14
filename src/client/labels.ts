@@ -11,6 +11,7 @@ export const adapterLabels: Record<AdapterType, string> = {
   "generic-json": "Generic JSON",
   "wan-video": "万相视频",
   "grok-video": "Grok 视频",
+  "gemini-omni-video": "Gemini Omni 视频",
   "seedance-video": "Seedance 视频",
   "kling-video": "可灵视频",
   "minimax-video": "MiniMax 视频",

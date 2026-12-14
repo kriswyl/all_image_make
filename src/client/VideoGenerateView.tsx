@@ -20,7 +20,8 @@ import { VideoTaskReuseDialog, type ReuseFile } from "./video/VideoTaskReuseDial
 import {
   applySnapshotToDraft, defaultVideoDraft, draftKey, reconcileVideoDraft, type VideoDraft,
 } from "../shared/video-draft";
-import { referenceMediaCombinationError, maxImagesForMode, referenceMediaLimits, referenceVideoDurationRange, resolveStudioMode, studioAssetSpec, studioModeForConcrete, videoModeLabel, videoModesFor } from "../shared/video-modes";
+import { referenceMediaCombinationError, maxImagesForMode, referenceMediaLimits, referenceVideoDurationRange, resolveStudioMode, studioAssetSpec, studioModeForConcrete, videoModeLabel, videoModesFor, videoUsesGenericImages } from "../shared/video-modes";
+import { GEMINI_OMNI_VIDEO_ADAPTER, geminiOmniVideoParameters } from "../shared/gemini-omni-video";
 import type { Channel, GenerationInput, Task } from "../shared/types";
 
 type Toast = { kind: "success" | "error"; message: string };
@@ -256,6 +257,10 @@ export function VideoGenerateView(props: {
     if (!channel || !caps) return props.onToast("error", "请先选择视频渠道");
     if (!props.selectedModel) return props.onToast("error", "请选择模型");
     if (!draft.prompt.trim()) return props.onToast("error", "请输入提示词");
+    if (adapterType === GEMINI_OMNI_VIDEO_ADAPTER) {
+      try { geminiOmniVideoParameters(draft); }
+      catch (error) { return props.onToast("error", error instanceof Error ? error.message : "视频参数无效"); }
+    }
     if (caps.maxPromptLength && Array.from(draft.prompt.trim()).length > caps.maxPromptLength) return props.onToast("error", `提示词最多 ${caps.maxPromptLength} 字`);
     // 合并入口提交前先落成上游真实模式：没素材=文生，有素材=参考，1/2 张图=首帧/首尾帧
     const resolved = resolveStudioMode(adapterType, props.selectedModel, spec?.id, {
@@ -354,7 +359,7 @@ export function VideoGenerateView(props: {
       };
       // 没有模式表 / 没有专属 media 数组的渠道（Grok）仍走通用 referenceImages 上传；
       // 其他渠道的图已经进了各自的 xxxVideoMedia，这里不要再重复带一份。
-      const genericImages = adapterType === "grok-video" || !spec
+      const genericImages = videoUsesGenericImages(adapterType) || !spec
         ? bucket.images.map((item) => item.file)
         : [];
       const task = (adapterType === "seedance-video" || adapterType === "minimax-video") && (uploadVideos.length || uploadAudios.length)

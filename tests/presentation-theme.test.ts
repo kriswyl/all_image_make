@@ -50,8 +50,14 @@ it("D22：换主题会产生真实几何差异，不只是换颜色", () => {
     (slide.elements ?? []).find(element => element.id === "accent-rule") as { w: number; h: number };
   expect(ruleOf(magazine).h).toBeGreaterThan(ruleOf(blue).h);
   expect(ruleOf(mono).w).toBeGreaterThan(ruleOf(blue).w);
-  // 版心宽度随之变化，正文不会越界
-  expect(byId(magazine, "item-0")!.w).not.toBe(byId(blue, "item-0")!.w);
+  expect(byId(magazine, "item-0")!.x).not.toBe(byId(blue, "item-0")!.x);
+});
+
+it("四套主题的纯文字列表栏宽均为 9.6 英寸", () => {
+  for (const theme of THEMES) {
+    const { slide } = renderContentSlide(content(), {}, [], "", undefined, undefined, theme);
+    expect(byId(slide, "item-0")?.w, theme.id).toBe(9.6);
+  }
 });
 
 it("D23：面板形状与字体由主题决定，标题仍加粗", () => {

@@ -52,7 +52,7 @@ export function HistoryView({ channels, tasks, references, onRefresh, onDelete, 
   const [bridgeItems, setBridgeItems] = useState<BridgeAssetItem[] | null>(null);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const selectAllRef = useRef<HTMLInputElement>(null);
-  useEffect(() => { if (!active) setMoreOpen(false); }, [active]);
+  useEffect(() => { if (!active) { setMoreOpen(false); setPreview(null); } }, [active]);
   useEffect(() => {
     if (!moreOpen) return;
     moreRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus({ preventScroll: true });
@@ -288,13 +288,9 @@ export function HistoryView({ channels, tasks, references, onRefresh, onDelete, 
                 <td>
                   <button type="button" className="history-thumb" title={task.assets.length ? "查看详情" : "暂无产物"} onClick={() => { if (task.assets.length) { setPreviewIndex(0); setPreview(task); } }}>
                     {first
-                      ? kind === "video"
+                      ? first.mimeType.startsWith("video/")
                         ? <LazyVideoThumb src={api.assetUrl(first.url)} alt="生成结果缩略图" />
-                        : kind === "audio"
-                          ? first.thumbUrl
-                            ? <img src={api.assetUrl(first.thumbUrl)} alt="" loading="lazy" decoding="async" />
-                            : <Music size={16} />
-                          : <img src={api.assetUrl(first.url)} alt="生成结果缩略图" loading="lazy" decoding="async" />
+                        : <HistoryThumbnail asset={first} alt="生成结果缩略图" />
                       : <span className="history-thumb-empty">{kind === "video" ? <Film size={16} /> : kind === "audio" ? <Music size={16} /> : <ImageIcon size={16} />}</span>}
                     {task.assets.length > 1 ? <span className="history-thumb-count">{task.assets.length}</span> : null}
                   </button>
@@ -320,6 +316,17 @@ export function HistoryView({ channels, tasks, references, onRefresh, onDelete, 
   );
 }
 
+function HistoryThumbnail({ asset, alt = "" }: { asset: Asset; alt?: string }) {
+  const active = useWorkspaceActive();
+  const [failedUrl, setFailedUrl] = useState<string>();
+  const { thumbUrl } = asset;
+  if (!active) return null;
+  if (!thumbUrl || thumbUrl === failedUrl) {
+    return asset.mimeType.startsWith("audio/") ? <Music size={alt ? 16 : 32} /> : <ImageIcon aria-label={alt || "暂无缩略图"} />;
+  }
+  return <img key={thumbUrl} src={api.assetUrl(thumbUrl)} alt={alt} loading="lazy" decoding="async" onError={() => setFailedUrl(thumbUrl)} />;
+}
+
 function LibraryAssetCard({ task, asset, references, onPreview, onDelete, onDiagnostics, onImageTask, onToast }: {
   task: Task;
   asset: Asset;
@@ -332,7 +339,6 @@ function LibraryAssetCard({ task, asset, references, onPreview, onDelete, onDiag
 }) {
   const [action, setAction] = useState<"download" | "copy" | "retry" | null>(null);
   const isVideo = asset.mimeType.startsWith("video/");
-  const isAudio = asset.mimeType.startsWith("audio/");
   const isImage = asset.mimeType.startsWith("image/");
   const uploaded = task.origin === "upload";
   const fromChat = task.historySource === "chat";
@@ -345,16 +351,10 @@ function LibraryAssetCard({ task, asset, references, onPreview, onDelete, onDiag
     catch (error) { onToast("error", error instanceof Error ? error.message : fallback); }
     finally { setAction(null); }
   }
-  const original = api.assetUrl(asset.url);
-  const thumb = asset.thumbUrl ? api.assetUrl(asset.thumbUrl) : original;
   const content = <>
     <button type="button" className="library-card" onClick={onPreview}>
       <span className="library-card-media">
-        {isVideo ? <LazyVideoThumb src={original} alt="视频预览" /> : isAudio && !asset.thumbUrl ? <Music size={32} /> : (
-          <img src={thumb} alt="" loading="lazy" onError={(event) => {
-            if (event.currentTarget.getAttribute("src") !== original) event.currentTarget.src = original;
-          }} />
-        )}
+        {isVideo ? <LazyVideoThumb src={api.assetUrl(asset.url)} alt="视频预览" /> : <HistoryThumbnail asset={asset} />}
       </span>
       <span className="library-card-title">{asset.title || task.prompt || asset.fileName}</span>
       <span className="library-card-meta">{fromChat ? "聊天生成" : uploaded ? "上传" : "生成"} · {formatTime(asset.createdAt)}</span>
@@ -449,14 +449,11 @@ function HistoryPreview({ task, initialIndex, channels, references, onClose, onS
           {!isVideo && kind !== "audio" ? <button type="button" className="secondary-button" disabled={references.reading} onClick={() => void references.addFromAsset(asset)}><Wand2 size={16} />添加到参考图</button> : null}
           {task.assets.length > 1 ? <div className="history-preview-thumbs">{task.assets.map((item, i) => {
             const thumbIsVideo = item.mimeType.startsWith("video/");
-            const thumbIsAudio = item.mimeType.startsWith("audio/");
             return (
               <button key={item.id} type="button" className={`stage-thumb ${i === index ? "active" : ""}`} onClick={() => setIndex(i)}>
                 {thumbIsVideo
                   ? <video src={api.assetUrl(item.url)} muted playsInline preload="metadata" onContextMenu={(event) => event.preventDefault()} />
-                  : thumbIsAudio
-                    ? item.thumbUrl ? <img src={api.assetUrl(item.thumbUrl)} alt="" loading="lazy" /> : <Music size={16} />
-                    : <img src={api.assetUrl(item.url)} alt={`结果 ${i + 1}`} loading="lazy" decoding="async" />}
+                  : <HistoryThumbnail asset={item} alt={`结果 ${i + 1}`} />}
               </button>
             );
           })}</div> : null}

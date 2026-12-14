@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isVideoAdapter } from "../shared/kinds.js";
-import { videoInputFields } from "../shared/video-modes.js";
+import { videoInputFields, videoUsesGenericImages } from "../shared/video-modes.js";
 import { summarizeTaskInput } from "../shared/video-snapshot.js";
 import type { VideoReuseKind, VideoReuseSlot, VideoTaskReuse } from "../shared/video-reuse.js";
 import { AppError } from "./app-error.js";
@@ -32,9 +32,9 @@ function sourcesOf(input: StoredGenerationInput, adapter: string): Source[] {
   const fields = videoInputFields(adapter);
   const entries = fields ? input[fields.media] ?? [] : [];
   const sources: Source[] = [];
-  if (adapter === "grok-video" || (adapter === "wan-video" && !entries.length)) {
+  if (videoUsesGenericImages(adapter) || (adapter === "wan-video" && !entries.length)) {
     const images = input.referenceImages?.length ? input.referenceImages : input.referenceImage ? [input.referenceImage] : [];
-    sources.push(...images.map((image) => fileSource(image, "image", "reference_image")));
+    sources.push(...images.map((image) => fileSource(image, "image", adapter === "gemini-omni-video" ? "first_frame" : "reference_image")));
   }
   for (const item of entries) {
     const kind = kindOf(item.type);
@@ -77,6 +77,7 @@ async function available(db: AppDatabase, id: string, source: Source) {
 export async function describeVideoTaskReuse(db: AppDatabase, id: string): Promise<VideoTaskReuse> {
   const { adapter, input, sources } = readTask(db, id);
   const snapshot = summarizeTaskInput(input)!;
+  if (adapter === "gemini-omni-video") snapshot.mode = sources.some(source => source.role === "first_frame") ? "first-frame" : "text-to-video";
   const unsupportedReason = input.wanVideoMedia?.some((item) => item.type === "file" || item.type === "link")
     ? "原任务使用了文档或网页链接，视频工作台暂不支持这种输入。"
     : undefined;

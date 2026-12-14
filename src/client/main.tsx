@@ -28,6 +28,7 @@ import "./shell-navigation.css";
 import "./onboarding.css";
 // 深色主题的令牌与局部补丁，必须最后加载才能盖住上面各组件的浅色字面量
 import "./theme.css";
+import "./chat/rich/rich-content.css";
 
 const brandStyles = document.documentElement.style;
 brandStyles.setProperty("--brand-gradient-light", BRAND.web.lightGradient);

@@ -3,6 +3,7 @@ import { ArrowUpRight, ChevronDown, Download, FolderOpen, RotateCcw, Sparkles } 
 import { SAMPLE_FIELDS, type ImageSkillRun, type SampleField, type SavedImageSkill } from "../../shared/skills";
 import type { Asset } from "../../shared/types";
 import { api } from "../api";
+import { ChatThumbnail } from "./ChatThumbnail";
 import { confirmGeneration } from "../generation-confirm";
 import { StatusBadge, terminalStatuses } from "../task-ui";
 import { LoadingIndicator } from "../ui/LoadingIndicator";
@@ -108,7 +109,7 @@ export function ImageSkillCard({ conversationId, runId, canConfirm, onConfirmed,
           || item.task?.status === "failed" || item.task?.status === "cancelled");
         return <li key={`${item.sample.id}:${index}`}>
           <button type="button" className="image-skill-thumb" aria-label={`查看样片 ${item.name}`} onClick={() => onPreview(item.sample)}>
-            <img src={api.assetUrl(item.sample.thumbUrl || item.sample.url)} alt="" loading="lazy" />
+            <ChatThumbnail asset={item.sample} />
           </button>
           <details>
             <summary><span title={item.name}>{item.name}</span><ChevronDown size={13} /></summary>
@@ -121,7 +122,7 @@ export function ImageSkillCard({ conversationId, runId, canConfirm, onConfirmed,
           </details>
           {run.confirmed ? <div className="image-skill-output">
             {output ? <button type="button" className="image-skill-thumb" aria-label={`查看成品 ${item.name}`} onClick={() => onPreview(output)}>
-              <img src={api.assetUrl(output.thumbUrl || output.url)} alt="" loading="lazy" />
+              <ChatThumbnail asset={output} />
             </button> : item.task ? <StatusBadge status={item.task.status} /> : <small>{item.error ? "失败" : run.submitting ? "待提交" : "未提交"}</small>}
             {failure ? <small className="image-skill-error" title={failure}>{failure}</small> : null}
             {canRetry ? <button className="image-skill-button" disabled={working} type="button" onClick={() => {

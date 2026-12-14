@@ -65,7 +65,7 @@ export function ModelPicker({
     const rect = triggerRef.current?.getBoundingClientRect();
     if (!rect) return;
     const margin = 12;
-    const width = Math.min(360, window.innerWidth - margin * 2);
+    const width = Math.min(460, window.innerWidth - margin * 2);
     const left = Math.max(margin, Math.min(rect.right - width, window.innerWidth - width - margin));
     const below = window.innerHeight - rect.bottom - margin;
     const above = rect.top - margin;

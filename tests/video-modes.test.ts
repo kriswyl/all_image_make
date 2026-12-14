@@ -13,6 +13,13 @@ import {
 import { defaultVideoDraft, draftKey, reconcileVideoDraft, applySnapshotToDraft } from "../src/shared/video-draft";
 
 describe("视频模式矩阵", () => {
+  it("Gemini Omni 只显示提示词和单首帧模式", () => {
+    const model = "gemini-omni-1.2-flash";
+    expect(videoModesFor("gemini-omni-video", model).map(mode => [mode.id, mode.imageSlots]))
+      .toEqual([["prompt", []], ["frames", ["first_frame"]]]);
+    expect(resolveStudioMode("gemini-omni-video", model, "frames", { images: 1, video: false, audio: false })?.mode).toBe("first-frame");
+    expect(resolveStudioMode("gemini-omni-video", model, "frames", { images: 2, video: false, audio: false })).toBeNull();
+  });
   it("万相界面收成 4 个入口：提示词 / 首尾帧 / 视频编辑 / 视频延长", () => {
     const ids = videoModesFor("wan-video", "wan2.5-i2v").map((item) => item.id);
     expect(ids).toEqual(["prompt", "frames", "video-edit", "video-extend"]);

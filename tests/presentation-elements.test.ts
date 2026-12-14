@@ -1,15 +1,69 @@
 import { expect, it } from "vitest";
 import JSZip from "jszip";
+import { randomBytes } from "node:crypto";
+import { Jimp, JimpMime } from "jimp";
 import { aiPresentationSchema, renderAiPresentation, renderMindPptx, type AiPresentation } from "../src/server/mind-document";
 import { checkPresentation, paginatePresentation, wrapPresentationLine } from "../src/server/presentation-check";
 import { resolveElements, validateElements, layoutIssues, connectorRoute, type PresentationElement } from "../src/server/presentation-elements";
 import { applyElementPatches, reviewRenderedPresentation } from "../src/server/presentation-visual-review";
 import { packPresentationProject, readPresentationProject, readPresentationStyle } from "../src/server/presentation-project";
+import { preparePresentationImages } from "../src/server/presentation-images";
+import { renderContentSlide } from "../src/server/presentation-templates";
+import { patchPresentationObjects } from "../src/server/presentation-object-patch";
 
 const image = { title: "参考", data: "image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/aV8AAAAASUVORK5CYII=" };
 const title: PresentationElement = { id: "title", type: "text", x: 0.7, y: 0.5, w: 12, h: 0.8, text: "页面主张", style: { fontSize: 28, bold: true } };
 const body: PresentationElement = { id: "body", type: "text", x: 0.8, y: 1.7, w: 5, h: 2, text: "关键事实与条件", style: { fontSize: 20 } };
 const plan = (elements: PresentationElement[]): AiPresentation => ({ title: "演示", theme: "blue", slides: [{ layout: "content", title: "页面主张", subtitle: "", lines: [], notes: "来源原文：事实", sourceIds: ["s1.1"], elements }] });
+
+it("图文页保持图片比例，压缩图只存一次，文字和数字仍可编辑", async () => {
+  const bitmap = randomBytes(768 * 432 * 4);
+  for (let offset = 3; offset < bitmap.length; offset += 4) bitmap[offset] = 255;
+  const raster = new Jimp({ width: 768, height: 432, data: bitmap });
+  const png = await raster.getBuffer(JimpMime.png);
+  raster.bitmap.data[3] = 0;
+  const transparent = await raster.getBuffer(JimpMime.png);
+  const originals = [png, transparent].map(bytes => ({ title: "配图", data: `image/png;base64,${bytes.toString("base64")}` }));
+  const [opaque, alpha] = await preparePresentationImages(originals);
+  expect(opaque!.data).toMatch(/^image\/jpeg;/);
+  expect(alpha).toBe(originals[1]);
+  const makeSlide = (page: number) => renderContentSlide({ page, title: "处理进度", takeaway: "看板按周更新", layout: "bullets",
+    bullets: ["完成率为 88%，统计时保留仍有待复查的队列和所有首次提交失败的结果。", "保留审计记录。"] }, {}, [], "", undefined, undefined, undefined, [0]).slide;
+  const deck: AiPresentation = { title: "进度", theme: "blue", slides: [makeSlide(2), makeSlide(3)] };
+  const first = deck.slides[0]!.elements!;
+  const short = first.find(item => item.id === "item-1")!;
+  const long = first.find(item => item.id === "item-0")!;
+  const marker = first.find(item => item.id === "marker-0")!;
+  if (short.type !== "text" || long.type !== "text" || marker.type !== "shape") throw new Error("列表元素缺失");
+  expect(long.h).toBeGreaterThan(short.h);
+  expect(long.x).toBe(short.x);
+  expect(long.style?.valign).toBe("top");
+  expect(marker.y + marker.h / 2).toBeCloseTo(long.y + long.style!.fontSize! * 1.2 / 144);
+  const imageX = (page: number) => deck.slides[page]!.elements!.find(item => item.type === "image")!.x;
+  expect(imageX(0)).toBeGreaterThan(imageX(1));
+  const bytes = await renderAiPresentation(deck, [opaque!]);
+  await checkPresentation(bytes, deck);
+  const packed = await packPresentationProject(bytes, deck, [opaque!]);
+  const zip = await JSZip.loadAsync(packed);
+  const xml = await zip.file("ppt/slides/slide1.xml")!.async("string");
+  expect(xml).toMatch(/<a:rPr\b[^>]*\bb="1"[^>]*>[\s\S]*?<\/a:rPr><a:t>88%<\/a:t>/);
+  const frame = xml.match(/<p:pic>[\s\S]*?<a:ext cx="(\d+)" cy="(\d+)"/)!;
+  expect(Number(frame[1]) / Number(frame[2])).toBeCloseTo(16 / 9);
+  expect(Object.keys(zip.files).filter(name => /^ppt\/media\/.+\.png$|ppt\/media\/chatcanvas-source-/.test(name))).toEqual([]);
+  expect((await readPresentationProject(packed))?.images).toEqual([opaque]);
+  const patched = await patchPresentationObjects(packed, deck, [{ slide: 1, elementId: "item-0", text: "完成率为 91%，已通过复查。" }], [opaque!]);
+  expect(patched.report.rejected).toEqual([]);
+  await checkPresentation(patched.bytes, patched.plan);
+  const updated = await (await JSZip.loadAsync(patched.bytes)).file("ppt/slides/slide1.xml")!.async("string");
+  expect(updated).toMatch(/<a:rPr\b[^>]*\bb="1"[^>]*>[\s\S]*?<\/a:rPr><a:t>91%<\/a:t>/);
+});
+
+it("表格和横图同页时，能换行的单元格完整保留", () => {
+  const data = [["图式要素", "变化规律", "判断提示"], ["曲线回转", "消长流转：由盛转衰、由衰复盛", "是曲线而非直线"], ["阴阳互抱", "两色之间的缓带", "边界是过渡地带"]];
+  const page = renderContentSlide({ page: 3, title: "图式", takeaway: "观察变化", layout: "table", table: data }, {}, [], "", undefined, undefined, undefined, [0]);
+  expect(page.slide.elements?.find(item => item.type === "table")).toMatchObject({ rows: data });
+  expect(page.capacity.truncated).toEqual([]);
+});
 
 it("自由图文、数据卡、表格、可编辑图表和关联线均进入真实OOXML", async () => {
   const elements: PresentationElement[] = [title, body,

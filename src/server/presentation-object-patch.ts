@@ -12,12 +12,13 @@
 import JSZip from "jszip";
 import { createHash } from "node:crypto";
 import type { AiPresentation } from "./mind-document.js";
-import type { PresentationElement } from "./presentation-elements.js";
+import { splitPresentationNumbers, type PresentationElement } from "./presentation-elements.js";
 import { buildObjectMap, resolveObjectBinding } from "./presentation-object-map.js";
 import { packPresentationProject } from "./presentation-project.js";
 import { fitChars, measureHeight } from "../shared/presentation-capacity.js";
 import { syncChartWorkbook, type WorkbookSync } from "./presentation-chart-workbook.js";
 import { deleteColumns, deleteRows, insertColumns, insertRows } from "./presentation-table-structure.js";
+import { containPresentationImage, presentationImageRatio } from "./presentation-images.js";
 
 export type ObjectPatch = {
   slide: number;
@@ -127,6 +128,18 @@ function patchRect(block: string, rect: { x: number; y: number; w: number; h: nu
   return { block: ext.xml, changed: off.changed && ext.changed };
 }
 
+function patchPictureFrame(block: string, frame: { x: number; y: number; w: number; h: number }, ratio: number, fit?: "contain" | "cover") {
+  const position = fit === "cover" ? frame : containPresentationImage(frame, ratio);
+  const placed = patchRect(block, position);
+  const boxRatio = frame.w / frame.h;
+  const edges = (visibleFraction: number) => Math.max(0, Math.round(50000 * (1 - visibleFraction)));
+  const xml = fit === "cover"
+    ? `<a:srcRect l="${edges(boxRatio / ratio)}" r="${edges(boxRatio / ratio)}" t="${edges(ratio / boxRatio)}" b="${edges(ratio / boxRatio)}"/>`
+    : "";
+  const fill = /<a:srcRect\b[^>]*\/>|(?=<a:stretch\b)/;
+  return { block: placed.block.replace(fill, xml), changed: placed.changed && fill.test(placed.block) };
+}
+
 /** 文字进 XML 必须转义；控制字符按 XML 1.0 的非法范围剔除。 */
 const xmlEscape = (value: string) => value
   .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uD800-\uDFFF\uFFFE\uFFFF]/gu, "�")
@@ -138,7 +151,7 @@ const xmlEscape = (value: string) => value
  * 只动 `<a:t>` 的文字，保留 pPr 与 rPr（字号、颜色、字体、行距全部沿用）；
  * 多段时按原段落数对应，多出来的段落用第一段做模板追加，少了的段落整段移除。
  */
-function patchTextContent(block: string, value: string, tag = "p:txBody"): { block: string; changed: boolean } {
+function patchTextContent(block: string, value: string, tag = "p:txBody", numbers?: { bold?: boolean }): { block: string; changed: boolean } {
   const tx = new RegExp(`(<${tag}\\b[^>]*>)([\\s\\S]*?)(<\\/${tag}>)`).exec(block);
   if (!tx) return { block, changed: false };
   const paragraphs = [...tx[2]!.matchAll(/<a:p\b[\s\S]*?<\/a:p>/g)].map(match => match[0]);
@@ -147,6 +160,20 @@ function patchTextContent(block: string, value: string, tag = "p:txBody"): { blo
 
   /** 把一段的第一处文字换成 line，其余 run 清空；没有 run 的段落原样保留（不新建结构）。 */
   const fill = (paragraph: string, line: string): string => {
+    if (numbers) {
+      const firstRun = paragraph.match(/<a:r>[\s\S]*?<\/a:r>/)?.[0];
+      if (firstRun) {
+        const pieces = splitPresentationNumbers(line).flatMap((piece, index) => piece ? [firstRun
+          .replace(/<a:rPr\b([^>]*?)(\/?)>/, (_match, attributes: string, close: string) => `<a:rPr${attributes.replace(/\s+b="[^"]*"/, "")} b="${index % 2 || numbers.bold ? 1 : 0}"${close}>`)
+          .replace(/<a:t>[\s\S]*?<\/a:t>/, () => `<a:t>${xmlEscape(piece)}</a:t>`)] : []);
+        let first = true;
+        return paragraph.replace(/<a:r>[\s\S]*?<\/a:r>/g, () => {
+          if (!first) return "";
+          first = false;
+          return pieces.join("");
+        });
+      }
+    }
     let first = true;
     return paragraph.replace(/<a:br\s*\/>/g, "").replace(/<a:t>[\s\S]*?<\/a:t>/g, () => {
       const text = first ? xmlEscape(line) : "";
@@ -503,11 +530,16 @@ export async function patchPresentationObjects(
       const wrong = (patch.chart.series ?? []).findIndex(item => item.values.length !== categories.length);
       if (wrong >= 0) { reject(`第 ${wrong + 1} 组数据的个数与分类数（${categories.length}）不一致`); continue; }
     }
+    let imageFramePatched = false;
     if (patch.image !== undefined) {
       if (found.kind !== "pic") { reject("这个对象不是图片块，无法换图"); continue; }
       try {
-        const replaced = await replaceImage({ zip, slidePart: binding.slidePart, block: nextBlock, data: patch.image.data, elementId: patch.elementId });
+        if (element.type !== "image") throw new Error("图片绑定与对象类型不一致");
+        const placement = patchPictureFrame(nextBlock, patch.rect ?? element, presentationImageRatio(patch.image.data), element.fit);
+        if (!placement.changed) throw new Error("该图片没有可改的位置与裁剪属性");
+        const replaced = await replaceImage({ zip, slidePart: binding.slidePart, block: placement.block, data: patch.image.data, elementId: patch.elementId });
         nextBlock = replaced.block;
+        imageFramePatched = true;
         for (const part of replaced.parts) extraParts.add(part);
         operations.push("image");
         // 新图接在项目图片末尾，plan 的 imageIndex 指向它。
@@ -572,7 +604,7 @@ export async function patchPresentationObjects(
       } catch (error) { reject(error instanceof Error ? error.message : String(error)); continue; }
     }
     if (patch.text !== undefined) {
-      const result = patchTextContent(nextBlock, patch.text);
+      const result = patchTextContent(nextBlock, patch.text, "p:txBody", element.type === "text" && element.style?.emphasizeNumbers ? element.style : undefined);
       if (!result.changed) { reject("这段文字没有变化，或该元素没有可替换的文字"); continue; }
       nextBlock = result.block; operations.push("text");
     }
@@ -587,9 +619,16 @@ export async function patchPresentationObjects(
       nextBlock = result.block; operations.push("color");
     }
     if (patch.rect) {
-      const result = patchRect(nextBlock, patch.rect);
-      if (!result.changed) { reject("该形状没有可改的位置与尺寸"); continue; }
-      nextBlock = result.block; operations.push("rect");
+      if (!imageFramePatched) {
+        try {
+          const result = element.type === "image"
+            ? patchPictureFrame(nextBlock, patch.rect, presentationImageRatio(nextImages[element.imageIndex]!.data), element.fit)
+            : patchRect(nextBlock, patch.rect);
+          if (!result.changed) throw new Error("该形状没有可改的位置与尺寸");
+          nextBlock = result.block;
+        } catch (error) { reject(error instanceof Error ? error.message : String(error)); continue; }
+      }
+      operations.push("rect");
     }
     if (!operations.length) { reject("补丁没有给出任何可执行的修改"); continue; }
 

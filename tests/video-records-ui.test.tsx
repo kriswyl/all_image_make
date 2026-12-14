@@ -24,6 +24,7 @@ vi.mock("../src/client/api", () => ({
 }));
 vi.mock("../src/client/generation-confirm", () => ({ confirmGeneration: () => true }));
 
+import { api } from "../src/client/api";
 import { VideoResultPanel } from "../src/client/video/VideoResultPanel";
 import type { Asset, Task } from "../src/shared/types";
 
@@ -307,4 +308,20 @@ it("没有记录时给空状态，而不是一片空白", async () => {
   expect(container.querySelector(".record-empty-timecode")?.textContent).toBe("00:00:00:00");
   expect(container.querySelector(".record-empty-timeline")).toBeTruthy();
   expect(container.querySelector(".record-empty img")).toBeNull();
+});
+
+it.each([true, false])("成片下载失败仅在上游 ID 存在时重新下载（%s）", async hasId => {
+  const item = { ...failed, errorCode: "ASSET_DOWNLOAD_FAILED", upstreamTaskId: hasId ? "original" : undefined };
+  await mount([item]);
+  await act(async () => container.querySelector<HTMLButtonElement>(".record-more")!.click());
+  const buttons = [...document.querySelectorAll<HTMLButtonElement>(".record-menu button")];
+  const retry = buttons.find(button => button.textContent === "重新下载");
+  if (!hasId) {
+    expect(retry).toBeUndefined();
+    expect(buttons.some(button => button.textContent === "重生成")).toBe(true);
+    return;
+  }
+  await act(async () => retry!.click());
+  expect(api.continueTaskQuery).toHaveBeenCalledWith(item.id);
+  expect(api.retry).not.toHaveBeenCalled();
 });

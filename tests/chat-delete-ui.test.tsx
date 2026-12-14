@@ -16,7 +16,7 @@ afterEach(() => {
   localStorage.clear();
 });
 
-async function mountChat(messages: ChatMessage[] = [], mediaAssets: CanvasAsset[] = [], project = false, channels: Channel[] = []) {
+async function mountChat(messages: ChatMessage[] = [], mediaAssets: CanvasAsset[] = [], project = false, channels: Channel[] = [], onOpenBoard?: (id: string) => void) {
   // jsdom 没有实现对象 URL，图片附件预览需要一个可用的桩
   if (!URL.createObjectURL) Object.defineProperty(URL, "createObjectURL", { configurable: true, value: () => "blob:preview" });
   if (!URL.revokeObjectURL) Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: () => {} });
@@ -31,6 +31,8 @@ async function mountChat(messages: ChatMessage[] = [], mediaAssets: CanvasAsset[
     ...summary, running: false, contextSummary: null, messages, canvasImages: [], sessionImages: [], mediaAssets, storyboardCount: 0,
     usage: { contextTokens: 0, promptTokens: 0, completionTokens: 0, reasoningTokens: 0, calls: 0 },
   });
+  if (project) vi.stubGlobal("__TAURI_INTERNALS__", {});
+  vi.spyOn(api, "projects").mockResolvedValue([]);
   const list = vi.spyOn(api, "conversations").mockResolvedValue([selected, other]);
   vi.spyOn(api, "conversation").mockImplementation(async (id) => conversation(id === selected.id ? selected : other));
   vi.spyOn(api, "capabilities").mockResolvedValue({ manifest: "", aliases: [] });
@@ -47,7 +49,7 @@ async function mountChat(messages: ChatMessage[] = [], mediaAssets: CanvasAsset[
   const root = createRoot(host);
   const toast = vi.fn();
   const setActive = (active: boolean, sidebarFilter = "") => act(async () => root.render(<WorkspaceSurface view="chat" active={active}>
-    <ChatView channels={channels} sidebarHost={sidebar} sidebarFilter={sidebarFilter} onToast={toast} />
+    <ChatView channels={channels} sidebarHost={sidebar} sidebarFilter={sidebarFilter} onToast={toast} onOpenBoard={onOpenBoard} />
   </WorkspaceSurface>));
   await setActive(true);
   return { selected, other, list, sidebar, toast, setActive, openStream, closeStream, unmount: () => { act(() => root.unmount()); host.remove(); sidebar.remove(); } };
@@ -60,6 +62,73 @@ function button(container: ParentNode, text: string) {
 }
 
 const dialog = () => document.querySelector<HTMLElement>('[role="alertdialog"]');
+
+it("侧栏可新建项目、移动已有对话、打开项目画布及归档恢复", async () => {
+  const onOpenBoard = vi.fn();
+  const { sidebar, unmount, selected } = await mountChat([], [], false, [], onOpenBoard);
+  const data = { id: "new-project", name: "品牌素材", archivedAt: null as string | null, boards: [{ id: "board-1", title: "首图画布" }] };
+  let projects: Array<typeof data> = [];
+  vi.mocked(api.projects).mockImplementation(async () => projects);
+  const create = vi.spyOn(api, "createProject").mockImplementation(async name => {
+    projects = [{ ...data, name }];
+    return projects[0]!;
+  });
+  const update = vi.spyOn(api, "updateProject").mockImplementation(async (_id, patch) => {
+    projects = projects.map(project => ({ ...project, name: patch.name ?? project.name, archivedAt: patch.archived ? "2026-12-04" : null }));
+    return projects[0]!;
+  });
+  const move = vi.spyOn(api, "moveProjectItem").mockResolvedValue({ projectId: data.id });
+  const modal = () => document.querySelector<HTMLElement>('[role="dialog"]')!;
+  const fillName = async (name: string) => {
+    await act(async () => {
+      const input = modal().querySelector("input")!;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, name);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => button(modal(), "保存").click());
+  };
+  try {
+    expect(sidebar.querySelector('[aria-label="添加本地工作区"]')).not.toBeNull();
+    await act(async () => button(sidebar, "新建项目").click());
+    await fillName("品牌素材");
+    expect(create).toHaveBeenCalledWith("品牌素材");
+    await act(async () => button(sidebar, "打开画布 首图画布").click());
+    expect(onOpenBoard).toHaveBeenCalledWith("board-1");
+
+    const chatRow = button(sidebar, selected.title).parentElement!;
+    await act(async () => button(chatRow, "会话操作").click());
+    await act(async () => button(document.body, "移动到项目").click());
+    await act(async () => button(modal(), "目标项目").click());
+    await act(async () => button(document.body.querySelector('[role="listbox"]') as HTMLElement, data.name).click());
+    await act(async () => button(modal(), "移动").click());
+    expect(move).toHaveBeenCalledWith("conversation", selected.id, data.id);
+    expect(button(sidebar, selected.title).closest(".sidebar-workspace")).not.toBeNull();
+
+    const projectTrigger = button(sidebar, "项目操作 品牌素材");
+    await act(async () => projectTrigger.click());
+    const projectMenu = () => document.querySelector<HTMLElement>(".sidebar-project-menu")!;
+    expect(sidebar.querySelector(".sidebar-project-menu")).toBeNull();
+    expect(document.activeElement).toBe(button(projectMenu(), "新建对话"));
+    await act(async () => document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })));
+    expect(document.activeElement).toBe(button(projectMenu(), "新建画布"));
+    await act(async () => document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    expect(document.activeElement).toBe(projectTrigger);
+    expect(projectMenu()).toBeNull();
+    await act(async () => projectTrigger.click());
+    await act(async () => button(projectMenu(), "重命名项目").click());
+    await fillName("首页素材");
+    expect(update).toHaveBeenCalledWith(data.id, { name: "首页素材" });
+    await act(async () => button(sidebar, "项目操作 首页素材").click());
+    await act(async () => button(projectMenu(), "归档项目").click());
+    expect(update).toHaveBeenCalledWith(data.id, { archived: true });
+    const archived = sidebar.querySelector("details.sidebar-archived-projects")!;
+    expect(archived.textContent).toContain("首页素材");
+    await act(async () => button(archived, "项目操作 首页素材").click());
+    await act(async () => button(projectMenu(), "恢复项目").click());
+    expect(update).toHaveBeenCalledWith(data.id, { archived: false });
+    expect(sidebar.querySelector("details.sidebar-archived-projects")).toBeNull();
+  } finally { unmount(); }
+});
 
 it("工作区三点菜单支持键盘、打开文件夹、新建会话和确认移除", async () => {
   const { selected, sidebar, unmount } = await mountChat([], [], true, [{

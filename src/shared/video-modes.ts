@@ -40,12 +40,16 @@ const VIDEO_INPUT_FIELDS = {
   "seedance-video": { mode: "seedanceVideoMode", media: "seedanceVideoMedia" },
   "kling-video": { mode: "klingVideoMode", media: "klingVideoMedia" },
   "minimax-video": { mode: "minimaxVideoMode", media: "minimaxVideoMedia" },
-} as const satisfies Record<Exclude<VideoAdapter, "grok-video">, { mode: string; media: string }>;
+} as const satisfies Record<Exclude<VideoAdapter, "grok-video" | "gemini-omni-video">, { mode: string; media: string }>;
 
 export type VideoModeField = typeof VIDEO_INPUT_FIELDS[keyof typeof VIDEO_INPUT_FIELDS]["mode"];
 
+export function videoUsesGenericImages(adapter: string | undefined): adapter is "grok-video" | "gemini-omni-video" {
+  return adapter === "grok-video" || adapter === "gemini-omni-video";
+}
+
 export function videoInputFields(adapter: string | undefined) {
-  return isVideoAdapterType(adapter) && adapter !== "grok-video" ? VIDEO_INPUT_FIELDS[adapter] : null;
+  return isVideoAdapterType(adapter) && !videoUsesGenericImages(adapter) ? VIDEO_INPUT_FIELDS[adapter] : null;
 }
 
 export interface VideoModeSpec {
@@ -373,6 +377,7 @@ export function isVideoAdapterType(adapter: string | undefined): adapter is Vide
 
 /** 该渠道 + 模型能做的全部模式，含不提供界面入口的（接口仍可用） */
 export function allVideoModes(adapter: string | undefined, model: string): VideoModeSpec[] {
+  if (adapter === "gemini-omni-video") return [WAN_MODE_SPECS["text-to-video"], WAN_MODE_SPECS["first-frame"]];
   if (adapter === "wan-video") return [...WAN_MODE_ORDER, ...WAN_API_ONLY_MODES].map((mode) => WAN_MODE_SPECS[mode]);
   if (adapter === "seedance-video") return SEEDANCE_MODE_ORDER.map((mode) => SEEDANCE_MODE_SPECS[mode]);
   if (adapter === "minimax-video") return Object.values(MINIMAX_MODE_SPECS);
@@ -393,6 +398,10 @@ export function supportedVideoModes(adapter: string, model = ""): ConversationVi
  * （可灵）语义差得远，保留独立入口。
  */
 export function videoModesFor(adapter: string | undefined, model: string): VideoModeSpec[] {
+  if (adapter === "gemini-omni-video") return [
+    { ...WAN_MODE_SPECS["text-to-video"], id: "prompt", compose: "prompt" },
+    { ...WAN_MODE_SPECS["first-frame"], id: "frames", compose: "frames" },
+  ];
   if (adapter === "wan-video") {
     return [
       composePromptSpec(adapter, model), composeFramesSpec(),

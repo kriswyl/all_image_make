@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import { afterEach, expect, it } from "vitest";
 import { XMLParser } from "fast-xml-parser";
 import ExcelJS from "exceljs";
+import { Jimp, JimpMime } from "jimp";
 import { renderAiPresentation, type AiPresentation } from "../src/server/mind-document";
 import { patchPresentationObjects } from "../src/server/presentation-object-patch";
 import { packPresentationProject, readPresentationProject } from "../src/server/presentation-project";
@@ -295,7 +296,6 @@ it("P15：doc_edit 把溢出写进摘要与报告问题列表", async () => {
 
 /** 1×1 PNG，足够作为真实媒体部件走通换图链路。 */
 const PNG = "image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
-const JPEG = `image/jpeg;base64,${Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0x10, 0x4a, 0x46, 0x49, 0x46, 0, 1, 0xff, 0xd9]).toString("base64")}`;
 
 const imagePlan: AiPresentation = {
   title: "换图", theme: "blue",
@@ -349,13 +349,15 @@ it("Q02：换成本文件未声明过的格式时补 Content_Types，且不改�
     zip.file("[Content_Types].xml", ct.replace(/<Default Extension="jpe?g"[^>]*\/>/g, ""));
     return zip.generateAsync({ type: "nodebuffer" });
   })();
-  const result = await patchPresentationObjects(stripped, imagePlan, [{ slide: 1, elementId: "img-1", image: { data: JPEG } }], [{ title: "原图", data: PNG }]);
+  const jpeg = await new Jimp({ width: 32, height: 18, color: 0x7799ccff }).getBuffer(JimpMime.jpeg);
+  const result = await patchPresentationObjects(stripped, imagePlan, [{ slide: 1, elementId: "img-1", image: { data: `image/jpeg;base64,${jpeg.toString("base64")}` } }], [{ title: "原图", data: PNG }]);
   expect(result.report.rejected).toEqual([]);
   expect(result.report.changedParts).toContain("[Content_Types].xml");
   const ct = await xmlOfPart(result.bytes, "[Content_Types].xml");
   expect(ct).toMatch(/<Default Extension="jpeg" ContentType="image\/jpeg"\/>/);
   // 原有的 png 声明没被删改
   expect(ct).toMatch(/<Default Extension="png" ContentType="image\/png"\/>/);
+  expect(await xmlOfPart(result.bytes, "ppt/slides/slide1.xml")).toMatch(/<a:srcRect l="8640" r="8640" t="0" b="0"\/>/);
 });
 
 it("Q03：非图片对象换图、非法图片数据都明确拒绝", async () => {

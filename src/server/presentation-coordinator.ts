@@ -289,7 +289,7 @@ export class PresentationCoordinator {
               return { ok: true, summary: `PPT 已生成：${existing.name}`, data: { fileId: existing.id, fileName: existing.name, byteSize: existing.byteSize } };
             }
             ensureWorkflow();
-            const result = await executeChatDocumentTool(this.db, conversationId, name, raw, async (mind, images, design, fingerprint, coverAssetId, pageCount, pageCountEvidence, style) => {
+            const result = await executeChatDocumentTool(this.db, conversationId, name, raw, async (mind, images, design, fingerprint, coverAssetId, pageCount, pageCountEvidence, style, pageImages) => {
               if (resumed?.sourceFingerprint && resumed.sourceFingerprint !== fingerprint) throw new Error("源文件、风格参考或封面素材已变化，请发起新的 PPT 制作要求");
               sourceFingerprint = fingerprint;
               if (converting) persistResume();
@@ -326,7 +326,7 @@ export class PresentationCoordinator {
                 // 不让 saveWorkspaceDocument 用 findActive 重新猜当前任务。
                 ...(spec ? { specRef: { specId: spec.specId, specRevision: spec.revision } } : {}),
                 onPageCount: count => { targetPages = count; persistResume(); },
-                images, design, hasCover: Boolean(coverAssetId),
+                images, design, hasCover: Boolean(coverAssetId), pageImages,
                 scope: `${scope}\n${sourceFingerprint}\n${specCacheKey(spec)}`, ...cache, signal: signal, progress: report,
               });
               return planPresentationWithAi(mind, requestText, structuredCall, report, {
