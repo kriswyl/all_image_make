@@ -110,9 +110,15 @@ function packageNameOf(specifier) {
  *   Expand-Archive 会报 DirectoryNotFoundException 而**根本解不开**（Info-ZIP 能解，但用户
  *   看到的只是解压失败）。一共才 1.5MB，剔掉它相对路径从 175 掉回 102。
  * - `*.map`：只有调试器会读。
+ * - `.bin`：npm 生成的 CLI 软链接目录。服务端用 `node server/index.js` 直接起，从不走
+ *   npm bin shim；而 macOS 上 npm 会把 `.bin/mime` 之类建成指向包内脚本的**符号链接**，
+ *   prepare 复制依赖时只拷 production 包，链接目标可能不在其中，留下悬空链接。
+ *   Tauri 扫描 resources/server 下的所有资源时遇到悬空链接会直接报
+ *   "resource path doesn't exist" 让整个构建失败（2.4.8 的 macOS x64 就是这样挂的，
+ *   arm64/Windows 没这链接所以过了）。
  * `src/` **不能**一起删：debug 和 gifwrap 的 package.json main 就是 `src/index.js`，而 Express 依赖 debug。
  */
-const prunableDirectories = new Set(["__image_snapshots__"]);
+const prunableDirectories = new Set(["__image_snapshots__", ".bin"]);
 
 function pruneNonRuntimeFiles(current) {
   for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
