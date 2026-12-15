@@ -6,6 +6,7 @@ import { api } from "../src/client/api";
 import { StreamingBubble } from "../src/client/chat/MessageBubble";
 import { useConversationStream } from "../src/client/chat/useConversationStream";
 import type { ChatMessage, ConversationStatus, ConversationView } from "../src/shared/agent-types";
+import { BRAND } from "../src/shared/brand.generated";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
@@ -18,16 +19,32 @@ it("随流式追加显示思考，回复开始后默认折叠并保留静态品�
     act(async () => root.render(<StreamingBubble thinking={thinking} content={content} plain />));
   const header = () => host.querySelector<HTMLButtonElement>(".chat-thinking-header")!;
   const body = () => host.querySelector<HTMLElement>(".chat-thinking-body")!;
-  const logo = () => host.querySelector<SVGElement>(".chatcanvas-thinking-logo")!;
+  const logo = () => host.querySelector<HTMLElement>(".chatcanvas-thinking-logo")!;
   try {
     await render(first);
     expect(header().textContent).toBe("正在深入思考");
     expect(body().hidden).toBe(false);
-    expect(logo().getAttribute("width")).toBe("22");
-    expect(logo().getAttribute("height")).toBe("22");
-    expect(logo().querySelector("mask image")?.getAttribute("href")).toBe("/brand-mark.png");
-    expect(logo().querySelectorAll(".chatcanvas-thinking-piece")).toHaveLength(2);
-    expect(logo().querySelectorAll("clipPath")).toHaveLength(2);
+    expect(logo().getAttribute("data-active")).toBe("true");
+    if (BRAND.web.monochromeMark) {
+      expect(logo().getAttribute("width")).toBe("22");
+      expect(logo().getAttribute("height")).toBe("22");
+      expect(logo().querySelector("mask image")?.getAttribute("href")).toBe(BRAND.web.mark);
+      expect(logo().querySelectorAll(".chatcanvas-thinking-piece")).toHaveLength(2);
+      expect(logo().querySelectorAll("clipPath")).toHaveLength(2);
+    } else {
+      // 非单色品牌（如航天AI）整体显示彩色 mark，不套语布的两片切割与渐变。
+      expect(logo().classList.contains("chatcanvas-thinking-logo--color")).toBe(true);
+      const img = logo().querySelector("img.chatcanvas-thinking-logo-img")!;
+      expect(img.getAttribute("src")).toBe(BRAND.web.mark);
+      expect(img.getAttribute("width")).toBe("22");
+      expect(img.getAttribute("height")).toBe("22");
+      expect(logo().querySelectorAll(".chatcanvas-thinking-piece")).toHaveLength(0);
+      expect(logo().querySelectorAll("clipPath")).toHaveLength(0);
+      expect(logo().querySelector(".chatcanvas-thinking-logo-halo")).not.toBeNull();
+      const accent = BRAND.web.accent;
+      expect(logo().style.getPropertyValue("--thinking-logo-glow-light")).toBe(accent?.light ?? "#1a5fb4");
+      expect(logo().style.getPropertyValue("--thinking-logo-glow-dark")).toBe(accent?.dark ?? "#85bdf5");
+    }
     expect(host.querySelector(".loading-indicator")).toBeNull();
 
     await act(async () => header().click());

@@ -1,8 +1,12 @@
-import { useId } from "react";
+import { useId, type CSSProperties } from "react";
 import { BRAND } from "../../shared/brand.generated";
 import "./thinking-logo.css";
 
-export function ChatCanvasThinkingLogo({ active = false }: { active?: boolean }) {
+/**
+ * 语布单色 mark：沿透明缝隙切成上下两片，做拆分/合拢 + 渐变液体填充。
+ * 切割路径与渐变色是按这张 mark 量身定做的，只适用于 monochromeMark 品牌。
+ */
+function SplitThinkingLogo({ active }: { active: boolean }) {
   const id = useId();
   const silhouette = id + "-silhouette";
   const color = id + "-color";
@@ -43,4 +47,31 @@ export function ChatCanvasThinkingLogo({ active = false }: { active?: boolean })
       ))}
     </svg>
   );
+}
+
+/**
+ * 非单色品牌 mark（如航天AI 的彩色宇航员图）：整体显示，不做两片切割。
+ * 语布的切割路径与渐变色对这类图无效，强行套用会把圆图切坏、还会丢掉原色。
+ * 改用品牌 accent 的呼吸光晕表达「思考中」，动效只动 transform / opacity。
+ */
+function ColorThinkingLogo({ active }: { active: boolean }) {
+  const accent = BRAND.web.accent;
+  const style = {
+    "--thinking-logo-glow-light": accent?.light ?? "#1a5fb4",
+    "--thinking-logo-glow-dark": accent?.dark ?? "#85bdf5",
+  } as CSSProperties;
+
+  return (
+    <span className="chatcanvas-thinking-logo chatcanvas-thinking-logo--color" data-active={active}
+      style={style} aria-hidden="true">
+      <span className="chatcanvas-thinking-logo-halo" />
+      <img className="chatcanvas-thinking-logo-img" src={BRAND.web.mark} alt="" width="22" height="22" />
+    </span>
+  );
+}
+
+export function ChatCanvasThinkingLogo({ active = false }: { active?: boolean }) {
+  return BRAND.web.monochromeMark
+    ? <SplitThinkingLogo active={active} />
+    : <ColorThinkingLogo active={active} />;
 }

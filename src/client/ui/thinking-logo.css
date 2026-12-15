@@ -60,8 +60,43 @@ html[data-theme="dark"] .chatcanvas-thinking-logo { --thinking-logo-base: #57596
   65%, 85% { transform: translateY(0); }
 }
 
+/* 非单色品牌：整体显示彩色 mark，用品牌 accent 的呼吸光晕表达思考中。 */
+.chatcanvas-thinking-logo--color {
+  position: relative;
+  --thinking-logo-glow: var(--thinking-logo-glow-light);
+}
+html[data-theme="dark"] .chatcanvas-thinking-logo--color { --thinking-logo-glow: var(--thinking-logo-glow-dark); }
+
+.chatcanvas-thinking-logo-halo {
+  position: absolute;
+  inset: -3px;
+  border-radius: 50%;
+  background: var(--thinking-logo-glow);
+  opacity: 0;
+  transform: scale(.7);
+  pointer-events: none;
+}
+
+.chatcanvas-thinking-logo-img {
+  position: relative;
+  display: block;
+  inline-size: 22px;
+  block-size: 22px;
+  object-fit: contain;
+}
+
+.chatcanvas-thinking-logo--color[data-active="true"] .chatcanvas-thinking-logo-halo {
+  animation: chatcanvas-thinking-halo 3000ms ease-in-out infinite;
+}
+
+@keyframes chatcanvas-thinking-halo {
+  0%, 100% { opacity: 0; transform: scale(.7); }
+  50% { opacity: .32; transform: scale(1); }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .chatcanvas-thinking-logo[data-active] .chatcanvas-thinking-logo-color { opacity: 0; transition: none; }
   .chatcanvas-thinking-logo .chatcanvas-thinking-logo-liquid { animation: none; }
   .chatcanvas-thinking-logo .chatcanvas-thinking-piece { transform: none; animation: none; transition: none; }
+  .chatcanvas-thinking-logo--color[data-active="true"] .chatcanvas-thinking-logo-halo { animation: none; opacity: 0; }
 }
