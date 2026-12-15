@@ -1,3 +1,4 @@
+import { offerInstruction, takeInstructions } from "./turn-instructions.js";
 /**
  * 编排对话轮次、用户确认、会话状态和 SSE 广播。
  * 客户端断开后，已经提交的任务仍可回写结果并按会话状态续跑。
@@ -195,9 +196,10 @@ export class AgentService {
   }
 
   /** 详情页要用的完整视图 */
-  buildView(conversationId: string): ConversationView | null {
+  buildView(conversationId: string, before?: number): ConversationView | null {
     const conversation = this.db.getConversation(conversationId);
     if (!conversation) return null;
+    const page = before === undefined ? null : this.db.messagePage(conversationId, before);
     const entries = this.db.listConversationAssets(conversationId);
     const toCanvasAsset = (entry: (typeof entries)[number]) => ({
       asset: this.db.assetView(entry.asset), round: entry.round, prompt: entry.prompt, source: entry.source,
@@ -207,7 +209,8 @@ export class AgentService {
       visionBlocked: isVisionBlocked(this.db, conversation),
       contextSummary: this.db.getContextSummary(conversationId),
       // 老消息里没有 MJ 按钮；读视图时从任务 meta 补上，历史结果也能直接继续 U/V/R
-      messages: this.db.listMessagesAfter(conversationId, 0).map((message) => this.withMidjourneyButtons(message)),
+      ...(page && { hasEarlierMessages: page.hasEarlierMessages, linkedAssetIds: page.linkedAssetIds }),
+      messages: (page?.messages ?? this.db.listMessagesAfter(conversationId, 0)).map((message) => this.withMidjourneyButtons(message)),
       // token 账本：状态行显示「上下文多大 / 这个会话一共花了多少 token」
       usage: this.db.conversationUsage(conversationId),
       // 当前画布那一组，顺序同 canvasAssetIds（不能按时间重排——第一张是画布序号 1）。
@@ -246,6 +249,10 @@ export class AgentService {
    * 抛出的异常只有「本地就能判定」的那几种（会话不存在、上一轮没结束），
    * 大脑和上游的错误一律变成 `error` 事件推给前端。
    */
+  supplement(id: string, text: string) {
+    return offerInstruction(this.activeTurns.get(id), text);
+  }
+
   startTurn(conversationId: string, text: string | null, trigger: TurnTrigger, assetRefs: string[] = [], videoFrames?: ChatVideoFrames, libraryAssetIds: string[] = []) {
     const conversation = this.db.getConversation(conversationId);
     if (!conversation) throw new AppError("CONVERSATION_NOT_FOUND", "会话不存在", 404);
@@ -259,6 +266,10 @@ export class AgentService {
       .catch((error) => this.reportTurnFailure(conversationId, error))
       .finally(() => {
         this.activeTurns.delete(conversationId);
+        for (const text of takeInstructions(controller)) {
+          const message = this.db.appendMessage({ conversationId, role: "system", content: "本轮已结束，补充指令未执行：" + text });
+          this.broadcast(conversationId, { type: "message", message });
+        }
         // 收尾时兜一下状态：正常路径都会自己设好，这里只防异常路径把会话永久卡在 running
         const latest = this.db.getConversation(conversationId);
         if (latest?.status === "running") {

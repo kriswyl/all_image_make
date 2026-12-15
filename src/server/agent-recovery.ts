@@ -38,7 +38,7 @@ export function recoverStaleConversations(host: RecoveryHost): number {
     }
   }
   db.interruptUnstartedAgentConfirmations();
-  const conversations = db.listConversations();
+  const conversations = db.listRecoveryConversations();
   for (const conversation of conversations) {
     if (conversation.status !== "running") continue;
     const waitingOnNativeTask = db.listPendingMessages(conversation.id).some(message => {

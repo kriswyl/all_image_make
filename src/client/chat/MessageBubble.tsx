@@ -233,7 +233,7 @@ export function extractPartialString(json: string, field: string): string | null
 function liveSay(content: string): string | null {
   for (const field of ["say", "text", "answer", "message"]) {
     const found = extractPartialString(content, field);
-    if (found) return found;
+    if (found?.trim()) return found;
   }
   return null;
 }
@@ -243,16 +243,17 @@ function liveSay(content: string): string | null {
  *
  * 推理内容放折叠面板里默认展开——推理模型的前几秒只有它可看；
  * 正文里能捞到 `say` 就实时显示，捞不到（比如这一轮直接调工具、没有 say）
- * 就退回到一句「正在组织回复」。
+ * 就继续显示思考动画，避免把协议片段当成正文。
  */
 export function StreamingBubble({ thinking, content, plain = false }: { thinking?: ThinkingPresentation | null; content: string; plain?: boolean }) {
-  const say = content ? liveSay(content) : null;
+  const say = plain ? content : liveSay(content);
+  const visible = Boolean(say?.trim());
   return (
     <div className="chat-row chat-row-assistant">
-      {thinking || !content ? <ThinkingPanel thinking={thinking ?? undefined} /> : null}
-      {content ? (
+      {thinking || !visible ? <ThinkingPanel waiting={!visible && Boolean(content)} thinking={thinking ?? undefined} /> : null}
+      {visible ? (
         <div className="chat-bubble chat-bubble-assistant">
-          {plain ? <ReactMarkdown remarkPlugins={[remarkGfm]} components={streamingComponents}>{content}</ReactMarkdown> : say ?? <span className="chat-typing">正在准备生成…</span>}
+          {plain ? <ReactMarkdown remarkPlugins={[remarkGfm]} components={streamingComponents}>{content}</ReactMarkdown> : say}
           <span className="chat-caret" aria-hidden="true" />
         </div>
       ) : null}

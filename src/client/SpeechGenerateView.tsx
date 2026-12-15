@@ -12,7 +12,7 @@ import { ModelPicker } from "./chat/ModelPicker";
 import { SelectMenu } from "./ui/SelectMenu";
 import { usePersistentState } from "./task-ui";
 import type { Channel, Task } from "../shared/types";
-import { TTS_DEFAULT_VOICE, TTS_LANGUAGES, TTS_STYLE_PRESETS, TTS_VOICES, splitTtsDialogue, formatTtsDialogue } from "../shared/tts";
+import { splitTtsDialogue, formatTtsDialogue } from "../shared/tts";
 import { SpeechResultPanel } from "./views/SpeechResultPanel";
 import "./views/speech-workbench.css";
 
@@ -20,6 +20,8 @@ type Toast = { kind: "success" | "error"; message: string };
 type SpeechMode = "single" | "duo";
 
 const DRAFT_PREFIX = "vector-image:speech-draft:";
+import { speechOptions } from "../shared/creative-options";
+const { voices: TTS_VOICES, languages: TTS_LANGUAGES, styles: TTS_STYLE_PRESETS, defaultVoice: TTS_DEFAULT_VOICE } = speechOptions;
 const VOICE_OPTIONS = TTS_VOICES.map((value) => ({ value, label: value }));
 const COMMON_STYLE_LABELS = ["自然", "温柔", "新闻播报"];
 

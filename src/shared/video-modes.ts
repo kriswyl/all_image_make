@@ -62,7 +62,7 @@ export interface VideoModeSpec {
   imageRepeatable: boolean;
   /** 固定槽位模式下至少要几张图，默认等于槽位数（合并的首尾帧是 1，尾帧可选） */
   imageMin?: number;
-  /** 接受一段参考视频（本地文件，提交时上传换公网地址） */
+  /** 接受参考视频（本地文件，提交时上传换公网地址） */
   acceptsReferenceVideo: boolean;
   /** 必须有参考视频才能提交（视频编辑 / 视频延长 / 运动控制） */
   needsReferenceVideo: boolean;
@@ -231,26 +231,29 @@ export interface StudioMediaCounts {
   audio: boolean;
 }
 
-/**
- * 参考视频 / 参考音频各能放几段。
- *
- * 上游不是一个口径：Seedance 2.0 能放 3 段视频 + 3 段音频，2.5 放到 10 + 10；
- * 万相、可灵的参考视频接口只收一段。以前代码里按「各 1 段」写死，多段能力根本
- * 没有入口，用户只能看到「只能上传一次」。
- */
+/** 万相 3.0 全模态参考。编辑、延长仍以单个原视频为输入。 */
+const WAN_REFERENCE = { videos: 5, maxVideoSeconds: 15 } as const;
 export function referenceMediaLimits(
   adapter: string | undefined,
   model: string,
   spec: VideoModeSpec | null,
   localVideoUploadConfigured = true,
-): { videos: number; audios: number; total?: number; audioNeedsVisual?: boolean } {
+): { videos: number; audios: number; maxVideoSeconds?: number; total?: number; audioNeedsVisual?: boolean } {
   if (!spec) return { videos: 0, audios: 0 };
   const seedance = adapter === "seedance-video" ? seedanceLimits(model) : null;
   const minimax = adapter === "minimax-video" && spec.acceptsReferenceAudio ? MINIMAX_REFERENCE_LIMITS : null;
+  const wan = adapter === "wan-video" && /^wan3\.0(?:[-.]|$)/i.test(model)
+    && (spec.id === "reference" || spec.id === "prompt") ? WAN_REFERENCE : null;
   const videos = localVideoUploadConfigured && (spec.acceptsReferenceVideo || spec.needsReferenceVideo)
-    ? (seedance?.maxVideos ?? minimax?.videos ?? 1) : 0;
+    ? (seedance?.maxVideos ?? minimax?.videos ?? wan?.videos ?? 1) : 0;
   const audios = spec.acceptsReferenceAudio ? (seedance?.maxAudios ?? minimax?.audios ?? 1) : 0;
-  return { videos, audios, ...(minimax ? { total: minimax.total, audioNeedsVisual: true } : {}) };
+  return { videos, audios, ...(wan && { maxVideoSeconds: wan.maxVideoSeconds }), ...(minimax ? { total: minimax.total, audioNeedsVisual: true } : {}) };
+}
+
+export function videoTotalError(limits: ReturnType<typeof referenceMediaLimits>, seconds: number) {
+  if (limits.maxVideoSeconds && seconds > limits.maxVideoSeconds + 1e-8) {
+    return "参考视频总时长不能超过 " + limits.maxVideoSeconds + " 秒";
+  }
 }
 
 export function referenceVideoDurationRange(mode?: string, orientation?: string, adapter?: string) {

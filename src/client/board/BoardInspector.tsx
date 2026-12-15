@@ -1,5 +1,6 @@
+import { imageOptions, videoOptions } from "../../shared/creative-options";
 import { BananaOptionsFields } from "../ui/BananaOptionsFields";
-import { geminiSizes, GEMINI_IMAGE_RATIOS, supportsBanana3, bananaOptionsError } from "../../shared/gemini-image";
+import { geminiSizes, GEMINI_IMAGE_RATIOS, bananaOptionsError } from "../../shared/gemini-image";
 /**
  * 选中节点下方的编辑面板。
  * 所有修改都走 useBoard 的 applyLocal，和画布拖拽共用同一套防抖保存 / 撤销。
@@ -17,16 +18,16 @@ import {
 } from "../../shared/board";
 import { TTS_DEFAULT_VOICE, TTS_VOICES } from "../../shared/tts";
 import {
-  VIDEO_CAPABILITIES, VIDEO_DEFAULTS, VIDEO_MODE_LABELS, videoModeLabel, type VideoAdapter,
+  VIDEO_MODE_LABELS, videoModeLabel,
 } from "../../shared/video-capabilities";
 import { OPENAI_SIZE_GROUPS, OPENAI_SIZE_PRESETS } from "../../shared/image-sizes";
 import { SEEDREAM_ADAPTER, SEEDREAM_DEFAULT_SIZE, SEEDREAM_DEFAULT_WATERMARK, SEEDREAM_RATIOS, SEEDREAM_SIZES, SEEDREAM_SIZE_HINT, seedreamOptionsError, supportsSeedreamOptions } from "../../shared/seedream";
-import { supportsGptImageComplexity, type ImageComplexity } from "../../shared/gpt-image-parameters";
+import { type ImageComplexity } from "../../shared/gpt-image-parameters";
 import { SeedreamOptionsFields } from "../ui/SeedreamOptionsFields";
 import { ParameterFields } from "../ui/ParameterPanel";
-import { CHANNEL_FIELD_SUPPORT, unsupportedLabels } from "../../shared/channel-fields";
+import { unsupportedLabels } from "../../shared/channel-fields";
 import { IMAGE_OUTPUT_FORMATS, type ImageOutputFormat } from "../../shared/image-formats";
-import { imageReferenceCountError, imageReferenceLimit } from "../../shared/image-reference-limits";
+import { imageReferenceCountError } from "../../shared/image-reference-limits";
 import { CLAUSE_LABELS, readPromptClauses, replacePromptClause } from "../../shared/prompt-clauses";
 import type { AdapterType } from "../../shared/types";
 import type { Asset } from "../../shared/types";
@@ -39,7 +40,7 @@ import { BOARD_CONFIG_MODES } from "./board-config-modes";
 import { boardAudioModels, resolveBoardModel, type BoardModelAlias } from "./board-models";
 import { BoardVideoReferences, type VideoReference } from "./BoardVideoReferences";
 import { resolveBoardVideoSelection } from "../../shared/board-video-selection";
-import { maxImagesForMode, referenceMediaLimits, supportedVideoModes, videoModeSpec, videoRatioIsAdaptive } from "../../shared/video-modes";
+import { maxImagesForMode, referenceMediaLimits, videoModeSpec, videoRatioIsAdaptive } from "../../shared/video-modes";
 import { boardMentionLabel, removeBoardMention } from "../../shared/board-mentions";
 import { PromptEditor, type PromptEditorHandle } from "../video/PromptEditor";
 import { VideoMentionPanel, type MentionItem } from "../video/VideoMentionPanel";
@@ -157,19 +158,20 @@ export function BoardInspector({
       ? (audioKind === "music" ? defaultMusicAlias : defaultSpeechAlias)
       : defaultImageAlias;
   const effectiveAliasInfo = isGenerator ? resolveBoardModel(aliasList, node.model, defaultAlias) : undefined;
+  const videoProfile = videoOptions(effectiveAliasInfo?.adapterType, effectiveAliasInfo?.model ?? "", effectiveAliasInfo?.localVideoUploadConfigured);
   const sizeMode = effectiveAliasInfo?.adapterType === "gemini-content"
     ? "gemini"
     : effectiveAliasInfo?.adapterType === "midjourney"
       ? "none"
       : "size";
   const videoCapability = isVideo
-    ? VIDEO_CAPABILITIES[effectiveAliasInfo?.adapterType as VideoAdapter] ?? null
+    ? videoProfile?.capabilities ?? null
     : null;
-  const videoDefaults = VIDEO_DEFAULTS[effectiveAliasInfo?.adapterType ?? ""] ?? { duration: 5, resolution: "720p", audio: false };
+  const videoDefaults = videoProfile?.defaults ?? { duration: 5, resolution: "720p", audio: false };
   const videoResolutions = videoCapability?.resolutions ?? [videoDefaults.resolution];
   const videoModeOptions = isVideo
     ? VIDEO_MODE_OPTIONS.filter((option) => !option.value
-      || supportedVideoModes(effectiveAliasInfo?.adapterType ?? "", effectiveAliasInfo?.model).includes(option.value))
+      || videoProfile?.chatModes.includes(option.value))
     : VIDEO_MODE_OPTIONS;
   const modelOptions = [
     {
@@ -191,13 +193,14 @@ export function BoardInspector({
   const effectivePrompt = isGenerator ? composeConfigPrompt(view.doc, node) : "";
   const isImage = mode === "image";
   const imageModel = effectiveAliasInfo?.model ?? "";
-  const banana = supportsBanana3(effectiveAliasInfo?.adapterType, imageModel);
+  const imageProfile = imageOptions(effectiveAliasInfo?.adapterType as AdapterType | undefined, imageModel);
+  const banana = imageProfile.banana;
   const bananaOptions = banana && (node.type === "config" || node.type === "image") ? node.bananaOptions : undefined;
-  const supportsComplexity = supportsGptImageComplexity(effectiveAliasInfo?.adapterType, imageModel);
-  const seedreamOptions = isGenerator && (node.type === "config" || node.type === "image") && supportsSeedreamOptions(effectiveAliasInfo?.adapterType, imageModel)
+  const supportsComplexity = imageProfile.complexity;
+  const seedreamOptions = isGenerator && (node.type === "config" || node.type === "image") && imageProfile.seedream
     ? node.seedreamOptions ?? {} : undefined;
   const splitLayers = seedreamOptions?.layerDecomposition;
-  const imageReferencePolicy = imageReferenceLimit(effectiveAliasInfo?.adapterType, effectiveAliasInfo?.model);
+  const imageReferencePolicy = imageProfile.references;
   const imageReferenceError = isImage && effectiveAliasInfo
     ? imageReferenceCountError(effectiveAliasInfo.adapterType, imageModel, upstreamImages.length)
       ?? bananaOptionsError(bananaOptions, upstreamImages.length)
@@ -257,7 +260,7 @@ export function BoardInspector({
     ? (audioKind === "speech" ? "要朗读的正文；留空则只用上游文本" : "风格 / 情绪 / 使用场景；留空则只用上游文本")
     : isText ? "描述要生成的文本，例如一段旁白或分镜对白。"
       : isVideo ? "描述视频里的动作、镜头和画面变化…" : "描述要生成的内容，或连接上游文本作为提示词");
-  const imageFields = CHANNEL_FIELD_SUPPORT[effectiveAliasInfo?.adapterType as AdapterType];
+  const imageFields = imageProfile.fields;
   const imageSizeValue = isGenerator ? node.size ?? "" : "";
   const selectedSize = imageSizeValue.trim().toLowerCase().replace(/\s/g, "").replace("×", "x");
   const customImageSize = customSizeNodeId === node.id || Boolean(selectedSize && selectedSize !== "auto" && !OPENAI_SIZE_PRESETS.includes(selectedSize));
@@ -637,7 +640,7 @@ export function BoardInspector({
                   {isVideo && videoCapability ? <p className="board-inspector-hint">
                     {videoCapability.label} · {videoCapability.durations.min}–{videoCapability.durations.max} 秒
                     {videoImageLimit > 0 ? ` · 参考图最多 ${videoImageLimit} 张` : ""}
-                    {referenceLimits.videos > 0 ? ` · 参考视频最多 ${referenceLimits.videos} 段` : ""}
+                    {referenceLimits.videos > 0 ? ` · 参考视频最多 ${referenceLimits.videos} 段${referenceLimits.maxVideoSeconds ? "，合计≤" + referenceLimits.maxVideoSeconds + " 秒" : ""}` : ""}
                     {videoReferenceSpec?.acceptsReferenceVideo && effectiveAliasInfo?.localVideoUploadConfigured === false ? " · 参考视频需配置素材上传服务" : ""}
                   </p> : null}
                   {isAudio ? (

@@ -2,7 +2,7 @@ import multer from "multer";
 import { referenceMediaKindOf } from "../reference-video.js";
 import { AppError } from "../tasks.js";
 
-export const referenceImageMimeTypes = ["image/png", "image/jpeg", "image/webp"] as const;
+export { referenceImageMimeTypes } from "../../shared/generation-schema.js";
 
 export const referenceVideoUpload = multer({
   storage: multer.memoryStorage(),

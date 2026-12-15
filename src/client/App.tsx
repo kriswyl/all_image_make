@@ -1,5 +1,5 @@
 import { BRAND } from "../shared/brand.generated";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertCircle, CheckCircle2, Minus, Moon, PanelLeft, PanelLeftClose, Square, Sun, X,
 } from "lucide-react";
@@ -10,20 +10,16 @@ import { AddChannelWizard } from "./channels/AddChannelWizard";
 import { ChannelDialog } from "./channels/ChannelDialog";
 import { ChannelsView } from "./channels/ChannelsView";
 import { ChatView } from "./ChatView";
-import { BoardWorkspace } from "./board/BoardWorkspace";
 import { ChannelPicker } from "./chat/ChannelPicker";
 import { ModelPicker } from "./chat/ModelPicker";
 import { LazyVideoThumb } from "./LazyVideoThumb";
 import { MaskEditorDialog } from "./MaskEditorDialog";
 import { MusicMiniPlayer } from "./views/MusicPlayerViews";
-import { MusicGenerateView } from "./MusicGenerateView";
-import { SpeechGenerateView } from "./SpeechGenerateView";
 import { GenerateView } from "./views/GenerateView";
 import { ParamChips } from "./ParamChips";
 import { PromptPolishButton } from "./PromptPolishButton";
 import { useFileDrop } from "./useFileDrop";
 import { useImagePaste } from "./useImagePaste";
-import { VideoGenerateView } from "./VideoGenerateView";
 import { ImmersiveOnboarding } from "./onboarding/ImmersiveOnboarding";
 import { LoadingScreen, StatusBadge, formatTime, optionalNumber, statusLabels, terminalStatuses, usePersistentState } from "./task-ui";
 import { IMAGE_SIZE_VALUES, MAX_REFERENCE_IMAGE_BYTES, isImageAdapter, isVideoAdapter, taskKind } from "../shared/types";
@@ -42,6 +38,11 @@ import { clampSidebarWidth, sidebarWidthLimit, SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MI
 import { ContextSidebar, NavigationRail, isCreationView, navigationMode, type CreationView, type NavigationMode } from "./ShellNavigation";
 import { WorkspaceSurface } from "./WorkspaceSurface";
 import { useHistoryNavigation } from "./views/history-navigation";
+
+const BoardWorkspace = lazy(() => import("./board/BoardWorkspace").then(m => ({ default: m.BoardWorkspace })));
+const MusicGenerateView = lazy(() => import("./MusicGenerateView").then(m => ({ default: m.MusicGenerateView })));
+const SpeechGenerateView = lazy(() => import("./SpeechGenerateView").then(m => ({ default: m.SpeechGenerateView })));
+const VideoGenerateView = lazy(() => import("./VideoGenerateView").then(m => ({ default: m.VideoGenerateView })));
 
 export type { Toast, View } from "./app-shared";
 
@@ -220,6 +221,22 @@ export function App() {
    * 用 `isDecorated()` 探测而不是写死一个开关：现在正在跑的那套窗口还是原生标题栏，
    * 配置改完要重启 Tauri 才生效；探测一下，重启前界面不会突然多出第二层标题栏。
    */
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    const listener = import("@tauri-apps/api/event").then(({ listen }) =>
+      listen<string>("backend-status", ({ payload }) => {
+        if (payload === "ready") {
+          showToast("success", "本地服务已恢复，请核对中断的任务");
+          void refreshTasks();
+        } else if (payload === "failed") {
+          showToast("error", "本地服务恢复失败，请重新打开应用");
+        } else {
+          showToast("error", "本地服务意外退出，正在尝试恢复");
+        }
+      }));
+    return () => { void listener.then(unlisten => unlisten()); };
+  }, []);
+
   const [customChrome, setCustomChrome] = useState(false);
   useEffect(() => {
     if (!isTauriRuntime()) return;

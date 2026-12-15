@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { useTurnQueue } from "../src/client/chat/TurnQueue";
+import { api } from "../src/client/api";
 import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -82,4 +84,47 @@ it("重复粘贴同一图片仅暂存一次，发送前不上传或引用素材"
   expect(onSend).not.toHaveBeenCalled();
   expect(onAssetAttached).not.toHaveBeenCalled();
   expect(fetch).not.toHaveBeenCalled();
+});
+
+it("首页灵感只填入草稿，任务执行中回车发送到队列", () => {
+  const enqueue = vi.fn();
+  const render = (running: boolean) => act(() => root.render(
+    <Composer home={!running} enqueue={enqueue} conversationId="chat" running={running}
+      onSend={onSend} onInterrupt={vi.fn()} onAssetAttached={onAssetAttached} />
+  ));
+  onSend.mockClear();
+  render(false);
+  act(() => host.querySelector<HTMLButtonElement>(".creation-tiles button")!.click());
+  const input = host.querySelector("textarea")!;
+  expect(input.value).toContain("沙丘");
+  const prompt = input.value;
+  render(true);
+  act(() => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+  expect(enqueue).toHaveBeenCalledWith(prompt);
+  expect(onSend).not.toHaveBeenCalled();
+  expect(input.value).toBe("");
+});
+
+it("排队消息只在原会话空闲时发送，切换后不会串话", async () => {
+  vi.useFakeTimers();
+  const send = vi.spyOn(api, "sendMessage").mockResolvedValue({ accepted: true });
+  function Queue({ id, ready }: { id: string; ready: boolean }) {
+    const q = useTurnQueue(id, ready, () => undefined);
+    return <><button id="add" onClick={() => q.enqueue("下一条")}/>{q.panel}</>;
+  }
+  try {
+    act(() => root.render(<Queue id="a" ready={false} />));
+    act(() => host.querySelector<HTMLButtonElement>("#add")!.click());
+    act(() => root.render(<Queue id="b" ready />));
+    await act(async () => { await vi.advanceTimersByTimeAsync(800); });
+    expect(send).not.toHaveBeenCalled();
+    act(() => root.render(<Queue id="a" ready />));
+    await act(async () => { await vi.advanceTimersByTimeAsync(800); });
+    expect(send).toHaveBeenCalledExactlyOnceWith("a", "下一条");
+    expect(host.querySelector(".turn-queue")).toBeNull();
+  } finally {
+    send.mockRestore();
+    sessionStorage.removeItem("chat.queues");
+    vi.useRealTimers();
+  }
 });

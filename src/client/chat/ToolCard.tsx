@@ -61,6 +61,8 @@ const TOOL_ICONS: Record<AgentToolName, typeof ImageIcon> = {
   document_read: FileText,
   document_make_pptx: FileDown,
   capability_search: Search,
+  model_search: Search,
+  model_inspect: Search,
   doc_list: FileText,
   doc_delete: FileText,
   doc_read: FileText,

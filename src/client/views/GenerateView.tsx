@@ -1,5 +1,6 @@
+import { imageOptions } from "../../shared/creative-options";
 import { BananaOptionsFields } from "../ui/BananaOptionsFields";
-import { geminiSizes, GEMINI_IMAGE_RATIOS, supportsBanana3, bananaOptionsError } from "../../shared/gemini-image";
+import { geminiSizes, GEMINI_IMAGE_RATIOS, bananaOptionsError } from "../../shared/gemini-image";
 import type { BananaOptions } from "../../shared/gemini-image";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
@@ -29,9 +30,9 @@ import { SelectMenu, type SelectOption } from "../ui/SelectMenu";
 import { LoadingIndicator } from "../ui/LoadingIndicator";
 import { SeedreamOptionsFields } from "../ui/SeedreamOptionsFields";
 import { ParameterFields } from "../ui/ParameterPanel";
-import { imageReferenceCountError, imageReferenceLimit } from "../../shared/image-reference-limits";
-import { isSeedream55, SEEDREAM_ADAPTER, SEEDREAM_DEFAULT_SIZE, SEEDREAM_DEFAULT_WATERMARK, SEEDREAM_RATIOS, SEEDREAM_SIZES, SEEDREAM_SIZE_HINT, seedreamOptionsError, seedreamSize, supportsSeedreamOptions, type SeedreamOptions } from "../../shared/seedream";
-import { IMAGE_COMPLEXITIES, supportsGptImageComplexity, type ImageComplexity } from "../../shared/gpt-image-parameters";
+import { imageReferenceCountError } from "../../shared/image-reference-limits";
+import { isSeedream55, SEEDREAM_ADAPTER, SEEDREAM_DEFAULT_SIZE, SEEDREAM_DEFAULT_WATERMARK, SEEDREAM_RATIOS, SEEDREAM_SIZES, SEEDREAM_SIZE_HINT, seedreamOptionsError, seedreamSize, type SeedreamOptions } from "../../shared/seedream";
+import { IMAGE_COMPLEXITIES, type ImageComplexity } from "../../shared/gpt-image-parameters";
 import { DEFAULT_IMAGE_REQUEST_TIMEOUT_MS, type Channel, type GenerationInput, type Task } from "../../shared/types";
 import type { InpaintMaskController, ReferenceController, Toast } from "../app-shared";
 
@@ -99,7 +100,8 @@ export function GenerateView(props: {
   onTask: (task: Task) => void; onSelectTask: (task: Task) => void; onToast: (kind: Toast["kind"], message: string) => void; onDiagnostics: (task: Task) => void;
   onOpenLibrary?: () => void;
 }) {
-  const draftAdapter = props.channels.find((item) => item.id === props.selectedChannelId)?.adapterType ?? "none";
+  const channel = props.channels.find((item) => item.id === props.selectedChannelId);
+  const draftAdapter = channel?.adapterType ?? "none";
   const draftScope = `${draftAdapter}:${props.selectedChannelId}:${props.selectedModel}`;
   const [prompt, setPrompt] = usePersistentState("prompt", "");
   const [negativePrompt, setNegativePrompt] = useScopedPersistentState(draftScope, "negativePrompt", "");
@@ -117,7 +119,8 @@ export function GenerateView(props: {
   const [moderation, setModeration] = useScopedPersistentState<"auto" | "low">(draftScope, "moderation", "auto");
   const [style, setStyle] = useScopedPersistentState<"auto" | "vivid" | "natural">(draftScope, "style", "auto");
   const [responseFormat, setResponseFormat] = useScopedPersistentState<"auto" | "url" | "b64_json">(draftScope, "responseFormat", "auto");
-  const banana = supportsBanana3(draftAdapter, props.selectedModel);
+  const imageProfile = imageOptions(channel?.adapterType, props.selectedModel);
+  const banana = imageProfile.banana;
   const [bananaDraft, setBananaDraft] = useScopedPersistentState<BananaOptions>(draftScope, "bananaOptions", {});
   const bananaOptions = banana ? bananaDraft : undefined;
   const [imageSize, setImageSize] = useScopedPersistentState(draftScope, "imageSize", "auto");
@@ -152,16 +155,15 @@ export function GenerateView(props: {
   const references = props.references;
   const referenceImages = references.images;
   const readingImage = references.reading;
-  const channel = props.channels.find((item) => item.id === props.selectedChannelId);
   const adapterType = channel?.adapterType;
-  const referenceLimit = imageReferenceLimit(adapterType, props.selectedModel);
+  const referenceLimit = imageProfile.references;
   const referenceError = imageReferenceCountError(adapterType, props.selectedModel, referenceImages.length);
   const isOpenAi = adapterType === "openai-images" || adapterType === "openai-chat-image" || adapterType === "generic-json";
   const isSeedream = adapterType === SEEDREAM_ADAPTER;
-  const supportsComplexity = supportsGptImageComplexity(adapterType, props.selectedModel);
+  const supportsComplexity = imageProfile.complexity;
   const activeQualityOptions = supportsComplexity ? extendedQualityOptions : qualityOptions;
   const activeQuality = activeQualityOptions.some(option => option.value === quality) ? quality : "auto";
-  const seedreamOptions = supportsSeedreamOptions(adapterType, props.selectedModel) ? advancedSeedream : undefined;
+  const seedreamOptions = imageProfile.seedream ? advancedSeedream : undefined;
   const splitLayers = seedreamOptions?.layerDecomposition;
   const requestedCount = splitLayers ? 1 : count;
   const isMidjourney = adapterType === "midjourney";
@@ -177,7 +179,7 @@ export function GenerateView(props: {
    * 所以这里不按模型名预先禁用它。
    */
   const maskAvailable = adapterType === "openai-images"
-    && referenceImages.length === imageReferenceLimit(adapterType, props.selectedModel, "mask").max;
+    && referenceImages.length === imageProfile.mask?.max;
   const activeMask = maskAvailable && props.inpaint.mask?.sourcePreviewUrl === referenceImages[0]?.previewUrl
     ? props.inpaint.mask : null;
   useEffect(() => { if (!maskAvailable) setMaskEditorOpen(false); }, [maskAvailable]);

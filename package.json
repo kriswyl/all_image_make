@@ -1,6 +1,6 @@
 {
   "name": "image-relay-studio",
-  "version": "2.4.8",
+  "version": "2.4.9",
   "private": true,
   "type": "module",
   "scripts": {
@@ -27,6 +27,8 @@
     "tauri:build": "node scripts/tauri-bundle.mjs",
     "start": "node dist/server/server/index.js",
     "test": "vitest run --config vitest.config.ts",
+    "models:docs": "npm test -- tests/model-docs.test.ts -u",
+    "models:check": "npm test -- tests/model-docs.test.ts",
     "eval:ppt": "tsc -p tsconfig.eval.json && node artifacts/eval-runtime/scripts/evaluate-presentation.js",
     "eval:contract": "tsc -p tsconfig.eval.json && node artifacts/eval-runtime/scripts/evaluate-presentation-contract.js",
     "eval:diversity": "tsc -p tsconfig.eval.json && node artifacts/eval-runtime/scripts/measure-presentation-diversity.js",

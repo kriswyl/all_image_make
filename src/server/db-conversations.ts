@@ -49,6 +49,14 @@ export class ConversationRepository {
     return row ? this.conversationFromRow(row) : null;
   }
 
+  listRecoveryConversations(): Conversation[] {
+    // 包括画布助手，以及退出时仍留有异步消息的空闲会话。
+    const rows = this.db.prepare(`SELECT * FROM conversations WHERE deleted_at IS NULL AND
+      (status IN ('running', 'waiting_task') OR id IN
+        (SELECT conversation_id FROM messages WHERE status = 'pending'))`).all() as DbRow[];
+    return rows.map(row => this.conversationFromRow(row));
+  }
+
   listConversations(): Conversation[] {
     // 无限画布的 Agent 线程也是 conversation，但它是板的一部分，不能混进对话侧栏
     const rows = this.db.prepare("SELECT * FROM conversations WHERE kind = 'chat' AND deleted_at IS NULL ORDER BY updated_at DESC").all() as DbRow[];

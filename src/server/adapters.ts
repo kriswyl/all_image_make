@@ -13,7 +13,7 @@ import { TTS_DEFAULT_VOICE, splitTtsDialogue } from "../shared/tts.js";
 import { defaultEndpointFor } from "../shared/adapter-endpoints.js";
 import { SEEDREAM_ADAPTER, SEEDREAM_DEFAULT_WATERMARK, seedreamOptionsError, seedreamSize } from "../shared/seedream.js";
 import { supportsGptImageComplexity } from "../shared/gpt-image-parameters.js";
-import { isSunoV6Version, SUNO_DAMOBI_MODEL, SUNO_TARGET_DURATIONS, SUNO_V6_DEFAULT } from "../shared/suno.js";
+import { musicModeOptions, SUNO_TARGET_DURATIONS } from "../shared/suno.js";
 import { assertEndpoint, joinEndpoint, redactHeaders, safeFetch } from "./security.js";
 
 export interface PreparedRequest {
@@ -191,17 +191,6 @@ export function defaultEndpoint(adapterType: DbChannel["adapterType"]) {
   return defaultEndpointFor(adapterType);
 }
 
-/** Suno 各模式支持的 mv 不同，缺省值也跟着模式走 */
-function sunoDefaultVersion(mode: string) {
-  switch (mode) {
-    case "cover":
-    case "playlist": return "chirp-v3-5-tau";
-    case "mashup":
-    case "sound":
-    case "sample": return "chirp-crow";
-    default: return "chirp-v3-5";
-  }
-}
 
 /** 大脑调用（brain.ts）复用同一套鉴权，避免两处逻辑漂移 */
 export function applyAuth(url: string, headers: Record<string, string>, channel: DbChannel, key: string) {
@@ -480,11 +469,9 @@ export function buildGenerationRequest(channel: DbChannel, input: GenerationInpu
     // 文档的部分音乐接口要求 New-Api-User；补上不影响已验证的灵感/自定义模式
     headers["New-Api-User"] = "1";
     const mode = input.musicMode ?? "inspiration";
-    const damobi = input.model === SUNO_DAMOBI_MODEL;
+    const { versions, defaultVersion } = musicModeOptions(mode);
     const version = input.musicVersion?.trim();
-    const mv = damobi
-      ? (mode === "sound" || !isSunoV6Version(version) ? SUNO_V6_DEFAULT : version)
-      : version || sunoDefaultVersion(mode);
+    const mv = versions.find(item => item.value === version)?.value ?? defaultVersion;
     const instrumental = input.musicInstrumental ?? false;
     const customMetadata = { create_mode: "custom" as const };
 
@@ -581,40 +568,38 @@ export function buildGenerationRequest(channel: DbChannel, input: GenerationInpu
         ...raw,
       });
     }
-    if (damobi) {
-      // 表单和原始参数共用同一份 metadata，避免覆盖音效或创作滑块的同级配置。
-      const rawMetadata = objectRecord(raw.metadata);
-      const metadata = {
-        ...(mode !== "inspiration" ? customMetadata : {}),
-        ...rawMetadata,
-      } as Record<string, unknown>;
-      if (mode === "sound") {
-        metadata.sound_configs = {
-          user_tempo: input.musicSoundConfigs?.tempo ?? 99,
-          user_key: input.musicSoundConfigs?.key?.trim() || "C",
-          user_loop: input.musicSoundConfigs?.loop ?? false,
-          ...objectRecord(rawMetadata.sound_configs),
-        };
-      }
-      if (mode === "custom" && (input.musicStyleWeight !== undefined || input.musicWeirdness !== undefined)) {
-        metadata.control_sliders = {
-          ...compact({ style_weight: input.musicStyleWeight, weirdness_constraint: input.musicWeirdness }),
-          ...objectRecord(rawMetadata.control_sliders),
-        };
-      }
-      const target = input.musicTargetDuration;
-      if ((mode === "custom" || mode === "inspiration") && target !== undefined) {
-        if (!SUNO_TARGET_DURATIONS.some((value) => value === target)) throw new Error("Suno 目标时长只能选 45 或 60 秒");
-        body = { duration: target, ...body };
-      }
-      const rawVersion = typeof raw.mv === "string" ? raw.mv.trim() : undefined;
-      body = {
-        ...body,
-        ...((mode === "mashup" || mode === "sound") && body.prompt === undefined ? { prompt: "" } : {}),
-        mv: mode !== "sound" && isSunoV6Version(rawVersion) ? rawVersion : mv,
-        ...(Object.keys(metadata).length ? { metadata } : {}),
+    // 表单和原始参数共用同一份 metadata，避免覆盖音效或创作滑块的同级配置。
+    const rawMetadata = objectRecord(raw.metadata);
+    const metadata = {
+      ...(mode !== "inspiration" ? customMetadata : {}),
+      ...rawMetadata,
+    } as Record<string, unknown>;
+    if (mode === "sound") {
+      metadata.sound_configs = {
+        user_tempo: input.musicSoundConfigs?.tempo ?? 99,
+        user_key: input.musicSoundConfigs?.key?.trim() || "C",
+        user_loop: input.musicSoundConfigs?.loop ?? false,
+        ...objectRecord(rawMetadata.sound_configs),
       };
     }
+    if (mode === "custom" && (input.musicStyleWeight !== undefined || input.musicWeirdness !== undefined)) {
+      metadata.control_sliders = {
+        ...compact({ style_weight: input.musicStyleWeight, weirdness_constraint: input.musicWeirdness }),
+        ...objectRecord(rawMetadata.control_sliders),
+      };
+    }
+    const target = input.musicTargetDuration;
+    if ((mode === "custom" || mode === "inspiration") && target !== undefined) {
+      if (!SUNO_TARGET_DURATIONS.some((value) => value === target)) throw new Error("Suno 目标时长只能选 45 或 60 秒");
+      body = { duration: target, ...body };
+    }
+    const rawVersion = typeof raw.mv === "string" ? raw.mv.trim() : undefined;
+    body = {
+      ...body,
+      ...((mode === "mashup" || mode === "sound") && body.prompt === undefined ? { prompt: "" } : {}),
+      mv: versions.find(item => item.value === rawVersion)?.value ?? mv,
+      ...(Object.keys(metadata).length ? { metadata } : {}),
+    };
   } else if (channel.adapterType === SEEDREAM_ADAPTER) {
     const options = input.seedreamOptions;
     const problem = seedreamOptionsError(input.model, options, references.length);

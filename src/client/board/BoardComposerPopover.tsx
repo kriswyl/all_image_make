@@ -43,6 +43,10 @@ export function BoardComposerPopover({ anchor, onClose, label, width: preferredW
     const dismiss = (event: PointerEvent) => {
       if (!(event.target instanceof Node)) return;
       if (anchor?.contains(event.target) || menuRef.current?.contains(event.target)) return;
+      // SelectMenu 挂到 body 下。只豁免由本面板触发的下拉框，避免在 click 前卸载选项。
+      const list = event.target instanceof Element ? event.target.closest('[role="listbox"]') : null;
+      if (list?.id && Array.from(menuRef.current?.querySelectorAll('[aria-controls]') ?? [])
+        .some(trigger => trigger.getAttribute("aria-controls") === list.id)) return;
       if (event.target instanceof Element && event.target.closest(".style-preset-overlay")) return;
       onClose();
     };

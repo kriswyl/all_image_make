@@ -6,13 +6,12 @@ pub fn run() {
 use std::{
   io::{Read, Write},
   net::{SocketAddr, TcpStream},
-  process::Command,
   sync::atomic::{AtomicI32, Ordering},
   sync::{Arc, Mutex},
   thread,
   time::{Duration, Instant},
 };
-use tauri::{Manager, RunEvent};
+use tauri::{Emitter, Manager, RunEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 use tauri_plugin_shell::{
   process::{CommandChild, CommandEvent},
@@ -89,79 +88,11 @@ fn inspect_port() -> PortOwner {
   }
 }
 
-/// 监听指定端口的进程号（解析 netstat，省掉 Windows API 绑定）
-fn listener_pid(port: u16) -> Option<u32> {
-  let output = Command::new("netstat").args(["-ano", "-p", "TCP"]).output().ok()?;
-  let text = String::from_utf8_lossy(&output.stdout).into_owned();
-  let suffix = format!(":{port}");
-  for line in text.lines() {
-    let columns: Vec<&str> = line.split_whitespace().collect();
-    if columns.len() < 5 || !columns[0].eq_ignore_ascii_case("TCP") {
-      continue;
-    }
-    if !columns[1].ends_with(&suffix) || !columns[3].eq_ignore_ascii_case("LISTENING") {
-      continue;
-    }
-    if let Ok(pid) = columns[4].parse() {
-      return Some(pid);
-    }
-  }
-  None
+#[derive(Default)]
+struct BackendState {
+  child: Mutex<Option<CommandChild>>,
+  stopping: std::sync::atomic::AtomicBool,
 }
-
-/// tasklist 的 CSV 第一列就是映像名，据此确认占用端口的确实是内置 node
-fn process_image_name(pid: u32) -> Option<String> {
-  let output = Command::new("tasklist")
-    .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
-    .output()
-    .ok()?;
-  let text = String::from_utf8_lossy(&output.stdout).into_owned();
-  let first = text.lines().map(str::trim).find(|line| !line.is_empty())?;
-  first.split('"').nth(1).map(str::to_string)
-}
-
-/// 端口上挂着本应用自己的旧后端时把它结束掉。
-///
-/// 旧版本残留、或桌面端被强杀后留下的孤儿进程都会一直占着 17892：Windows 允许
-/// 两个进程绑同一个端口，新后端看起来"启动成功"，实际请求全被旧进程接走（旧代码、
-/// 旧数据、甚至文件已被删除），用户看到的是"添加渠道报错"这类说不清的故障。
-fn reclaim_backend_port(version: &str) -> Result<(), String> {
-  log::warn!("端口 {BACKEND_PORT} 上已有本应用的后端在运行（版本 {version}），结束它让新后端接管");
-  let pid = listener_pid(BACKEND_PORT)
-    .ok_or_else(|| format!("端口 {BACKEND_PORT} 被占用，但查不出占用它的进程号"))?;
-  match process_image_name(pid) {
-    Some(name) if name.eq_ignore_ascii_case("node.exe") => {}
-    Some(name) => {
-      return Err(format!(
-        "端口 {BACKEND_PORT} 被进程 {pid}（{name}）占用，这不是本应用的内置后端，未自动结束"
-      ))
-    }
-    None => {
-      return Err(format!(
-        "端口 {BACKEND_PORT} 被进程 {pid} 占用，无法确认它是不是本应用的内置后端"
-      ))
-    }
-  }
-  let killed = Command::new("taskkill")
-    .args(["/PID", &pid.to_string(), "/F"])
-    .status()
-    .map(|status| status.success())
-    .unwrap_or(false);
-  if !killed {
-    return Err(format!("结束旧后端进程 {pid} 失败，请手动结束该进程后重新打开应用"));
-  }
-  log::warn!("已结束旧后端进程 {pid}");
-  let deadline = Instant::now() + Duration::from_secs(5);
-  while Instant::now() < deadline {
-    if !port_open(Duration::from_millis(200)) {
-      return Ok(());
-    }
-    thread::sleep(Duration::from_millis(100));
-  }
-  Err(format!("旧后端进程 {pid} 已结束，但端口 {BACKEND_PORT} 仍未释放"))
-}
-
-struct BackendState(Mutex<Option<CommandChild>>);
 
 /// sidecar 启动期的诊断线索：退出码与 stderr 尾部若干行，
 /// 用于后端起不来时向用户说明原因而不是无声 abort。
@@ -200,7 +131,7 @@ impl StartupTrace {
   }
 }
 
-fn start_backend(app: &mut tauri::App) -> Result<(), String> {
+fn start_backend(app: &tauri::AppHandle) -> Result<Arc<StartupTrace>, String> {
   let resource_dir = app
     .path()
     .resource_dir()
@@ -239,11 +170,10 @@ fn start_backend(app: &mut tauri::App) -> Result<(), String> {
     .to_string();
   let data_arg = data_dir.to_string_lossy().to_string();
 
-  // 端口若被上个版本残留的后端占着，必须先拿回来：Windows 允许两个进程绑同一端口，
-  // 新后端会"启动成功"但请求全被旧进程接走，表现成"添加渠道报错"这类说不清的故障
+  // 端口归属不能证明原窗口已经退出。只停止自己持有的子进程。
   match inspect_port() {
     PortOwner::Free => {}
-    PortOwner::OurBackend(version) => reclaim_backend_port(&version)?,
+    PortOwner::OurBackend(version) => return Err(format!("端口 {BACKEND_PORT} 上已有运行中的后端（{version}），请先关闭原窗口或稍后重试。")),
     PortOwner::SomeoneElse => {
       return Err(format!(
         "端口 {BACKEND_PORT} 被其他程序占用，后端服务无法启动。\n请结束占用该端口的程序后重试（命令行执行 netstat -ano | findstr {BACKEND_PORT} 可以查到占用它的进程号）。"
@@ -253,6 +183,11 @@ fn start_backend(app: &mut tauri::App) -> Result<(), String> {
 
   let trace = Arc::new(StartupTrace::new());
   let events_trace = Arc::clone(&trace);
+  let state = app.state::<BackendState>();
+  let mut slot = state.child.lock().unwrap();
+  if state.stopping.load(Ordering::Acquire) {
+    return Err("应用正在退出".into());
+  }
   let (mut events, child) = app
     .shell()
     .sidecar("node")
@@ -266,7 +201,8 @@ fn start_backend(app: &mut tauri::App) -> Result<(), String> {
     .spawn()
     .map_err(|error| format!("启动 node 进程失败：{error}"))?;
 
-  app.state::<BackendState>().0.lock().unwrap().replace(child);
+  slot.replace(child);
+  drop(slot);
   tauri::async_runtime::spawn(async move {
     while let Some(event) = events.recv().await {
       match event {
@@ -304,7 +240,7 @@ fn start_backend(app: &mut tauri::App) -> Result<(), String> {
         .and_then(our_backend_version)
         .is_some()
       {
-        return Ok(());
+        return Ok(trace);
       }
       answered_by_other = true;
     }
@@ -335,10 +271,51 @@ fn start_backend(app: &mut tauri::App) -> Result<(), String> {
   }
 }
 
-fn stop_backend(app: &tauri::AppHandle) {
-  if let Some(child) = app.state::<BackendState>().0.lock().unwrap().take() {
-    let _ = child.kill();
+fn supervise_backend(app: tauri::AppHandle, mut trace: Arc<StartupTrace>) {
+  let state = app.state::<BackendState>();
+  let mut attempts = 0;
+  let mut ready_since = Instant::now();
+  while !state.stopping.load(Ordering::Acquire) {
+    if trace.exit_code() == SIDECAR_NOT_EXITED {
+      thread::sleep(Duration::from_millis(500));
+      continue;
+    }
+    if ready_since.elapsed() >= Duration::from_secs(300) {
+      attempts = 0;
+    }
+    let _ = app.emit("backend-status", "recovering");
+    loop {
+      if state.stopping.load(Ordering::Acquire) { return; }
+      if attempts >= 3 {
+        let _ = app.emit("backend-status", "failed");
+        return;
+      }
+      thread::sleep(Duration::from_secs(1 << attempts));
+      attempts += 1;
+      match start_backend(&app) {
+        Ok(next) => {
+          trace = next;
+          ready_since = Instant::now();
+          let _ = app.emit("backend-status", "ready");
+          break;
+        }
+        Err(error) => {
+          log::warn!("backend recovery attempt {attempts} failed: {error}");
+          if let Some(child) = state.child.lock().unwrap().take() {
+            let _ = child.kill();
+          }
+        }
+      }
+    }
   }
+}
+
+fn stop_backend(app: &tauri::AppHandle) {
+  let state = app.state::<BackendState>();
+  state.stopping.store(true, Ordering::Release);
+  if let Some(child) = state.child.lock().unwrap().take() {
+    let _ = child.kill();
+  };
 }
 
 /// 安装更新前必须先让内置后端退出。
@@ -397,6 +374,13 @@ fn report_startup_failure(app: &tauri::AppHandle, error: String) {
 
 pub fn run_app() {
   tauri::Builder::default()
+    .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+      if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+      }
+    }))
     .plugin(
       tauri_plugin_log::Builder::default()
         .level(log::LevelFilter::Info)
@@ -411,11 +395,13 @@ pub fn run_app() {
       prepare_for_update,
       is_portable_build
     ])
-    .manage(BackendState(Mutex::new(None)))
+    .manage(BackendState::default())
     .setup(|app| {
       if !cfg!(debug_assertions) {
-        if let Err(error) = start_backend(app) {
-          report_startup_failure(&app.handle(), error);
+        let handle = app.handle().clone();
+        match start_backend(&handle) {
+          Ok(trace) => { thread::spawn(move || supervise_backend(handle, trace)); }
+          Err(error) => report_startup_failure(&handle, error),
         }
       }
       Ok(())

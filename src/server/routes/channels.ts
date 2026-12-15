@@ -145,8 +145,11 @@ export function registerChannelRoutes(app: Express, db: AppDatabase, sessionKeys
     const input = channelSchema.parse(req.body);
     assertEndpoint(input.endpoint);
     await assertSafeUrl(input.baseUrl, input.allowPrivateNetwork);
-    const saved = db.saveChannel(input as ChannelInput);
-    if (input.apiKey) sessionKeys.set(saved.id, input.apiKey);
+    const saved = db.withChannelChange(() => {
+      const saved = db.saveChannel(input as ChannelInput);
+      if (input.apiKey) sessionKeys.set(saved.id, input.apiKey);
+      return saved;
+    });
     res.status(201).json(ok(publicChannel(saved, sessionKeys)));
   }));
 
@@ -156,8 +159,11 @@ export function registerChannelRoutes(app: Express, db: AppDatabase, sessionKeys
     const input = channelSchema.parse(req.body);
     assertEndpoint(input.endpoint);
     await assertSafeUrl(input.baseUrl, input.allowPrivateNetwork);
-    const saved = db.saveChannel(input as ChannelInput, existing.id);
-    if (input.apiKey) sessionKeys.set(saved.id, input.apiKey);
+    const saved = db.withChannelChange(() => {
+      const saved = db.saveChannel(input as ChannelInput, existing.id);
+      if (input.apiKey) sessionKeys.set(saved.id, input.apiKey);
+      return saved;
+    });
     res.json(ok(publicChannel(saved, sessionKeys)));
   }));
 
@@ -172,8 +178,10 @@ export function registerChannelRoutes(app: Express, db: AppDatabase, sessionKeys
   app.delete("/api/channels/:id", (req, res) => {
     const id = routeParam(req.params.id);
     if (!db.getChannel(id)) return res.status(404).json(fail("CHANNEL_NOT_FOUND", "渠道不存在"));
-    db.deleteChannel(id);
-    sessionKeys.delete(id);
+    db.withChannelChange(() => {
+      db.deleteChannel(id);
+      sessionKeys.delete(id);
+    });
     res.json(ok({ deleted: true }));
   });
 

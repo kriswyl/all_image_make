@@ -1,3 +1,4 @@
+import { acceptInstructions, takeInstructions } from "./turn-instructions.js";
 import { createHash } from "node:crypto";
 import { isChatWebTool } from "../shared/chat-web.js";
 import { usesNativeCreativeTools, type AgentStreamEvent, type ChatMessage, type Conversation, type ToolResult } from "../shared/agent-types.js";
@@ -53,7 +54,7 @@ interface NativeTurn {
  */
 function toolSignatureOf(specs: ChatTool["spec"][]): string {
   return createHash("sha256").update(JSON.stringify(
-    [...specs].filter((spec) => spec.function.name !== "capability_search")
+    [...specs].filter((spec) => !["capability_search", "model_search", "model_inspect"].includes(spec.function.name))
       .sort((a, b) => a.function.name.localeCompare(b.function.name)),
   )).digest("hex");
 }
@@ -106,6 +107,17 @@ export async function runNativeTurn(
     hasImages: db.canvasImages(turnConversation).length > 0
       || db.listConversationAssets(conversationId).some(entry => entry.asset.mimeType.startsWith("image/")),
   });
+  if (nativeCreative && userMessage && !checkpoint) {
+    acceptInstructions(controller);
+    const prompt = userMessage.content?.trim() ?? "";
+    if (prompt.length <= 45 && /继续|再|上一|换|改|第|竖屏|横屏|保持|那个|这个/.test(prompt)) {
+      const last = db.messagePage(conversationId, userMessage.seq).messages.reverse().find(m =>
+        m.toolName && /^(generate_image|edit_image|generate_video|generate_music|generate_speech)$/.test(m.toolName) && m.status === "ok");
+      const group = last?.toolName && registry.get(last.toolName)?.group;
+      if (group) initialGroups.add(group);
+    }
+  }
+  if (initialGroups.has("image") || initialGroups.has("video") || initialGroups.has("audio")) initialGroups.add("models");
   if (registry.get("web_search")) initialGroups.add("web");
   // 旧断点没有 activeTools：当时还没有能力组，恢复成全量工具，保持原签名可继续。
   const restoredSpecs = checkpoint
@@ -186,6 +198,7 @@ export async function runNativeTurn(
     const note = db.appendMessage({ conversationId, role: "system", content: "已从上次完成的工具步骤继续；未完成的操作不会自动重放。" });
     broadcast(conversationId, { type: "message", message: note });
   }
+  let supplemented = false;
   let result: BrainResult;
   const forcedReview = toolSpecs.some(spec => spec.function.name === WORKSPACE_IMAGE_REVIEW_TOOL) ? requestedWorkspaceReview : undefined;
   const directCall = resume ? { id: `resume-${userMessage!.id}`, name: "doc_convert", arguments: resume.args }
@@ -225,7 +238,22 @@ export async function runNativeTurn(
     result = { ...result, toolCalls: [], truncated: false, content: "当前会话的工具已关闭。需要使用工具时，可在对话设置中开启。" };
   }
   db.clearNativeTurnCheckpoint(conversationId);
-  while (result.toolCalls.length && toolRounds < maxToolRounds) {
+  // A supplement can invalidate an unexecuted tool plan. Re-plan before starting it.
+  while (true) {
+    if (controller.signal.aborted) return host.finishInterrupted(conversationId);
+    const instructions = takeInstructions(controller);
+    if (instructions.length) {
+      supplemented = true;
+      broadcast(conversationId, { type: "reset" });
+      for (const content of instructions) {
+        const message = db.appendMessage({ conversationId, role: "user", content });
+        broadcast(conversationId, { type: "message", message });
+        plainMessages.push({ role: "user", content });
+      }
+      result = await callWithBudget(plainMessages, { plain: true, ...(toolRounds < maxToolRounds ? { tools: toolSpecs } : {}) });
+      continue;
+    }
+    if (!result.toolCalls.length || toolRounds >= maxToolRounds) break;
     if (controller.signal.aborted) return host.finishInterrupted(conversationId);
     if (result.truncated) throw new Error("模型的工具调用输出被截断，请重试");
     if (result.toolCalls.length > 8) throw new Error("模型在同一步请求了超过 8 个工具，请拆分任务后重试");
@@ -287,7 +315,7 @@ export async function runNativeTurn(
           // instruction under the default policy; only multiple outputs need
           // a batch confirmation. Ambiguous targets already failed preparation
           // above and are left for the model to clarify.
-          if (call.name === "edit_image" && !checkpoint && turnConversation.imageConfirmPolicy !== "always") {
+          if (call.name === "edit_image" && !supplemented && !checkpoint && turnConversation.imageConfirmPolicy !== "always") {
             if (!db.claimAgentConfirmation(confirmation, "approve", prepared.args)) throw new Error("图片提交状态已变化");
             await confirmations.approve(conversationId, confirmation.id, toolName, prepared.args, controller, state);
             return;
@@ -399,7 +427,7 @@ export async function runNativeTurn(
         plan: { ...first, ...(isBatch ? { calls, ...(consistency ? { consistency } : {}) } : {}) },
         confirm: preview, status: "pending",
       }, state);
-      if (!isBatch && userMessage && !checkpoint && turnConversation.imageConfirmPolicy !== "always" && requestsDirectSingleImage(userMessage.content ?? "")) {
+      if (!supplemented && !isBatch && userMessage && !checkpoint && turnConversation.imageConfirmPolicy !== "always" && requestsDirectSingleImage(userMessage.content ?? "")) {
         if (!db.claimAgentConfirmation(confirmation, "approve", first.args)) throw new Error("图片提交状态已变化");
         await confirmations.approve(conversationId, confirmation.id, first.tool, first.args, controller, state);
         return;

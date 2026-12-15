@@ -8,7 +8,7 @@ import { referenceVideoDuration, validateReferenceMedia, type ReferenceMediaUplo
 import { audioExtension, extensionForMime, matchesImageSignature } from "./task-media.js";
 import { assertVideoModeRequest } from "./video-mode-guard.js";
 import { MINIMAX_REFERENCE_LIMITS } from "../shared/video-capabilities.js";
-import { referenceMediaLimits, videoInputFields, videoModeSpec } from "../shared/video-modes.js";
+import { videoTotalError, referenceMediaLimits, videoInputFields, videoModeSpec } from "../shared/video-modes.js";
 import { decodeRasterImage } from "./vision.js";
 import { isSeedream55, SEEDREAM_ADAPTER, seedreamOptionsError } from "../shared/seedream.js";
 import { imageReferenceCountError, imageReferenceLimit } from "../shared/image-reference-limits.js";
@@ -114,9 +114,18 @@ export class TaskInputFiles {
       }
     }
     if (videoUploads.length) {
+      const adapter = channel.adapterType;
+      const fields = videoInputFields(adapter);
+      const spec = videoModeSpec(adapter, input.model, fields ? input[fields.mode] : undefined);
+      const mediaLimits = referenceMediaLimits(adapter, input.model, spec);
       let totalDuration = 0;
       for (const upload of videoUploads) {
         validateReferenceMedia(upload, "video");
+        if (mediaLimits.maxVideoSeconds) {
+          totalDuration += referenceVideoDuration(upload.buffer) ?? 0;
+          const error = videoTotalError(mediaLimits, totalDuration);
+          if (error) throw new AppError("REFERENCE_VIDEO_INVALID", error, 400);
+        }
         if (channel.adapterType !== "minimax-video") continue;
         const limits = MINIMAX_REFERENCE_LIMITS;
         if (upload.buffer.length > limits.videoBytes) throw new AppError("REFERENCE_VIDEO_INVALID", "视频不能超过 50 MB", 400);
@@ -128,11 +137,7 @@ export class TaskInputFiles {
         totalDuration += duration;
         if (totalDuration > limits.maxSecondsPerKind) throw new AppError("REFERENCE_VIDEO_INVALID", "参考视频总时长不能超过 15 秒", 400);
       }
-      const adapter = channel.adapterType;
-      const fields = videoInputFields(adapter);
-      const mode = fields ? input[fields.mode] : undefined;
-      const spec = videoModeSpec(adapter, input.model, mode);
-      if (!referenceMediaLimits(adapter, input.model, spec).videos) throw new AppError("REFERENCE_VIDEO_UNSUPPORTED", "当前渠道或模式不支持本地参考视频", 400);
+      if (!mediaLimits.videos) throw new AppError("REFERENCE_VIDEO_UNSUPPORTED", "当前渠道或模式不支持本地参考视频", 400);
       if (!channel.uploadEndpoint?.trim()) throw new AppError("UPLOAD_UNSUPPORTED", "该渠道未配置视频上传服务", 400);
       if (input.wanVideoMedia?.some((item) => item.type === "reference_video")
         || input.klingVideoMedia?.some((item) => item.type === "video")

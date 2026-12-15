@@ -1,3 +1,4 @@
+import { videoTotalError } from "../../shared/video-modes.js";
 import { videoUsesGenericImages } from "../../shared/video-modes.js";
 import { assetRef, type Conversation, type ConversationVideoRole, type GenerateVideoArgs } from "../../shared/agent-types.js";
 import type { GenerationInput, KlingMediaType, SeedanceVideoMode, VideoMediaType, WanVideoMode } from "../../shared/types.js";
@@ -80,6 +81,8 @@ export function resolveVideoSelection(
       if (!videos.some((item) => item.id === asset.id)) videos.push(asset);
     }
     if (videos.length > limits.videos) return { error: `这个模型最多接受 ${limits.videos} 段参考视频（当前 ${videos.length} 段）` };
+    const timeError = videoTotalError(limits, videos.reduce((sum, item) => sum + (item.duration ?? 0), 0));
+    if (timeError) return { error: timeError };
     for (const ref of audioRefs) {
       const asset = findAsset(ref);
       if (!asset) return { error: `参考音频 ${ref} 不在本会话或编号不唯一，请提供明确的素材 ID` };

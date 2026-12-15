@@ -32,6 +32,10 @@ export type SampleField = keyof typeof SAMPLE_FIELDS;
 export type SampleAnalysis = Record<SampleField, string>;
 
 export interface ImageSkillTarget {
+  quality?: string;
+  complexity?: "low" | "medium" | "high";
+  imageSize?: string;
+  watermark?: boolean;
   channelId: string;
   model: string;
   size?: string;
@@ -79,6 +83,7 @@ export interface ImageSkillHistory {
 }
 
 export interface SavedImageSkill extends Skill {
+  target?: ImageSkillTarget;
   rules: string;
   fields: SampleField[];
   size?: string;

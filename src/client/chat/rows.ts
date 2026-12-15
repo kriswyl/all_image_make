@@ -1,3 +1,4 @@
+import { createElement, type ReactNode } from "react";
 /**
  * 消息行折叠（AGENT_PLAN.md §17）。
  *
@@ -61,4 +62,30 @@ export function buildRows(messages: ChatMessage[]): Row[] {
     rows.push({ kind: "assistant", message });
   }
   return rows;
+}
+
+export function groupSteps(rows: Row[], render: (row: Row) => ReactNode): ReactNode[] {
+  const output: ReactNode[] = [];
+  let steps: Row[] = [];
+  function flush() {
+    if (steps.length < 2) output.push(...steps.map(render));
+    else {
+      const last = steps.at(-1)!;
+      const seconds = Math.round((Date.parse((last.kind === "tool" && last.result || last.message).createdAt) - Date.parse(steps[0]!.message.createdAt))/1000);
+      output.push(createElement("details", { className: "chat-steps", key: steps[0]!.message.id },
+        createElement("summary", null, "已完成 " + steps.length + " 个步骤" + (seconds > 0 ? " · 用时 " + seconds + " 秒" : "")),
+        steps.map(render)));
+    }
+    steps = [];
+  }
+  for (const row of rows) {
+    if (row.kind === "tool" && row.result?.status === "ok" && row.result.toolResult?.ok &&
+        !row.result.assetId && !row.result.taskId && !row.result.toolResult.assetId &&
+        !row.result.toolResult.assetIds?.length && !row.result.toolResult.async &&
+        /^(capability_search|model_search|model_inspect|view_images|workspace_list|workspace_read|doc_read|doc_list|web_search|web_read|plan_update)$/.test(row.message.toolName ?? "")) {
+      steps.push(row);
+    } else { flush(); output.push(render(row)); }
+  }
+  flush();
+  return output;
 }

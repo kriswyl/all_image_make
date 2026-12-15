@@ -234,7 +234,9 @@ export function registerConversationRoutes(app: Express, db: AppDatabase, agent:
   }));
 
   app.get("/api/conversations/:id", (req, res) => {
-    const view = agent.buildView(routeParam(req.params.id));
+    const before = req.query.before === undefined ? undefined : Number(req.query.before);
+    if (before !== undefined && (!Number.isSafeInteger(before) || before < 1)) return res.status(400).json(fail("INVALID_CURSOR", "消息位置无效"));
+    const view = agent.buildView(routeParam(req.params.id), before);
     if (!view) return res.status(404).json(fail("CONVERSATION_NOT_FOUND", "会话不存在"));
     res.json(ok({ ...view, running: agent.isRunning(view.id) }));
   });
@@ -342,6 +344,17 @@ export function registerConversationRoutes(app: Express, db: AppDatabase, agent:
   app.post("/api/conversations/:id/canvas/append", chatThreadOnly, (req, res) => {
     const input = canvasAppendSchema.parse(req.body ?? {});
     res.json(ok(appendConversationCanvasAssets(db, routeParam(req.params.id), input.assetIds)));
+  });
+
+  app.post("/api/conversations/:id/supplement", (req, res) => {
+    const id = routeParam(req.params.id);
+    const conversation = db.getConversation(id);
+    if (conversation?.workspaceId) requireWorkspaceClient(req);
+    const text = z.string().trim().min(1).max(20000).parse(req.body?.text);
+    if (!conversation || conversation.kind !== "chat" || !agent.supplement(id, text)) {
+      throw new AppError("STEER_UNAVAILABLE", "当前步骤无法补充指令，请排队发送", 409);
+    }
+    res.json(ok({ accepted: true }));
   });
 
   app.post("/api/conversations/:id/messages", (req, res) => {

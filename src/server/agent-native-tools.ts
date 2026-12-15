@@ -1,3 +1,4 @@
+import { modelQueries } from "./chat-tools/model-query.js";
 import { createHash } from "node:crypto";
 import type { AgentToolName, ChatVideoFrames } from "../shared/agent-types.js";
 import type { ToolContext } from "./agent-tools.js";
@@ -71,6 +72,7 @@ export function createNativeToolRegistry(
     }
   }
   if (nativeCreative) {
+    for (const tool of modelQueries(db, registry)) registry.register(tool);
     registry.register(createVideoOverviewTool({
       db, conversation: turnConversation, attachments: turn.turnVideoIds, signal: turn.signal,
       question: turn.userMessage?.content ?? turn.recoveredUser?.content ?? turn.text,

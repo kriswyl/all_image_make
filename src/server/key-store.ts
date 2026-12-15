@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { AppError } from "./app-error.js";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -12,7 +14,8 @@ const FILE_NAME = "channel-keys.json";
  */
 export class KeyStore {
   private readonly filePath: string | null;
-  private readonly keys = new Map<string, string>();
+  private unreadable = false;
+  private keys = new Map<string, string>();
 
   constructor(dataDir?: string) {
     this.filePath = dataDir ? path.join(dataDir, FILE_NAME) : null;
@@ -23,25 +26,33 @@ export class KeyStore {
     if (!this.filePath || !fs.existsSync(this.filePath)) return;
     try {
       const parsed = JSON.parse(fs.readFileSync(this.filePath, "utf8")) as unknown;
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Invalid key file");
       for (const [channelId, value] of Object.entries(parsed as Record<string, unknown>)) {
         if (typeof value === "string" && value) this.keys.set(channelId, value);
       }
     } catch {
-      // 文件损坏时保持空存储，用户可以重新填写密钥
+      this.unreadable = true;
     }
   }
 
-  private persist() {
-    if (!this.filePath) return;
-    const payload = JSON.stringify(Object.fromEntries(this.keys), null, 2);
-    try {
-      fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
-      fs.writeFileSync(this.filePath, payload, { encoding: "utf8", mode: 0o600 });
-      fs.chmodSync(this.filePath, 0o600);
-    } catch {
-      // 写入失败时密钥仍在内存中可用，不影响本次会话
+  private commit(next: Map<string, string>) {
+    if (this.unreadable) throw new AppError("KEY_STORE_UNREADABLE", "无法读取原密钥文件，请先检查文件内容和读取权限，原文件未覆盖");
+    if (this.filePath) {
+      const temp = this.filePath + "." + randomUUID() + ".tmp";
+      try {
+        fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
+        fs.writeFileSync(temp, JSON.stringify(Object.fromEntries(next), null, 2), {
+          encoding: "utf8", mode: 0o600, flag: "wx", flush: true,
+        });
+        fs.renameSync(temp, this.filePath);
+      } catch (error) {
+        try { fs.rmSync(temp, { force: true }); } catch { /* Preserve original error. */ }
+        const code = (error as NodeJS.ErrnoException).code;
+        const reason = code === "ENOSPC" ? "磁盘空间不足" : code === "EACCES" || code === "EPERM" ? "没有写入权限或文件被占用" : "请检查数据目录";
+        throw new AppError("KEY_STORE_WRITE_FAILED", "密钥未保存，" + reason);
+      }
     }
+    this.keys = next;
   }
 
   get(channelId: string): string | undefined {
@@ -50,25 +61,23 @@ export class KeyStore {
 
   set(channelId: string, key: string) {
     if (!key) return;
-    this.keys.set(channelId, key);
-    this.persist();
+    this.commit(new Map(this.keys).set(channelId, key));
   }
 
   delete(channelId: string) {
-    if (!this.keys.delete(channelId)) return;
-    this.persist();
+    const next = new Map(this.keys);
+    if (next.delete(channelId)) this.commit(next);
   }
 
   /** 清理已删除渠道遗留的密钥 */
   retainOnly(channelIds: Iterable<string>) {
     const keep = new Set(channelIds);
-    let changed = false;
+    const next = new Map(this.keys);
     for (const channelId of [...this.keys.keys()]) {
       if (!keep.has(channelId)) {
-        this.keys.delete(channelId);
-        changed = true;
+        next.delete(channelId);
       }
     }
-    if (changed) this.persist();
+    if (next.size !== this.keys.size) this.commit(next);
   }
 }

@@ -1,3 +1,4 @@
+import { imageOptions, videoOptions } from "../shared/creative-options.js";
 import { GEMINI_IMAGE_RATIOS } from "../shared/gemini-image.js";
 /**
  * 能力清单与别名解析（AGENT_PLAN.md §6）。
@@ -12,14 +13,11 @@ import { GEMINI_IMAGE_RATIOS } from "../shared/gemini-image.js";
 import type { AdapterType, TaskKind } from "../shared/types.js";
 import { channelKindOf } from "../shared/kinds.js";
 import { isMidjourneyActionModel } from "../shared/midjourney.js";
-import { geminiSizes, supportsBanana3 } from "../shared/gemini-image.js";
 import { OPENAI_SIZE_PRESETS } from "../shared/image-sizes.js";
 import { SEEDREAM_ADAPTER, SEEDREAM_RATIOS, SEEDREAM_SIZES } from "../shared/seedream.js";
-import { imageReferenceLimit } from "../shared/image-reference-limits.js";
 import { matchModelAlias } from "../shared/model-alias.js";
-import { CHANNEL_FIELD_SUPPORT } from "../shared/channel-fields.js";
-import { VIDEO_CAPABILITIES, videoModeLabel, type VideoAdapter } from "../shared/video-capabilities.js";
-import { maxImagesForMode, referenceMediaLimits, supportedVideoModes, videoModeSpec } from "../shared/video-modes.js";
+import { videoModeLabel } from "../shared/video-capabilities.js";
+import { maxImagesForMode, referenceMediaLimits, videoModeSpec } from "../shared/video-modes.js";
 import type { DbChannel } from "./db.js";
 
 export type CapabilityKind = TaskKind;
@@ -139,17 +137,16 @@ const VIDEO_NOTES: Partial<Record<string, string>> = {
 export const BANANA_CHAT_GUIDANCE = '仅上传附件不调用生图工具。用户明确要求用 Banana 3（含 -c）生成或改图时，用能力表对应的 modelHint，未配置则提示用户，不替换成其他模型。用户说“用banana3画拆分”、拆图层、拆成独立图片时，指定参考图，优先 edit_image，设 bananaOptions.layers="split"，prompt 明确每层分别返回独立图片、禁止拼贴、宫格或合并。分层 SVG 用 layers="svg"（仅 1K/2K），不是 outputFormat。缺图先询问；拆层只调用一次，不用 count 或批量。按实际返回张数报告，split 只返回一张时说明未得到多张独立图片，不得声称拆分成功。';
 
 function imageTraits(adapterType: AdapterType, model: string): string {
-  const support = CHANNEL_FIELD_SUPPORT[adapterType] ?? {};
+  const { fields: support, references, banana, imageSizes } = imageOptions(adapterType, model);
   const parts: string[] = [];
-  const references = imageReferenceLimit(adapterType, model);
+
   parts.push(`参考图≤${references.max} 张${references.source === "default" ? "（应用默认）" : references.source === "channel-alias" ? "（按对应型号提交，实际由渠道决定）" : ""}`);
   if (adapterType === SEEDREAM_ADAPTER) {
     parts.push(`尺寸(size)=${SEEDREAM_SIZES.join("|")} 或宽x高；画幅(aspectRatio)=${SEEDREAM_RATIOS.join("|")}；图生图=✔；多张按独立单图提交`);
     return parts.join("  ");
   }
   if (support.size) parts.push(`尺寸(size)=${OPENAI_SIZE_PRESETS.join("|")}，也可直接写「宽x高」`);
-  const banana = supportsBanana3(adapterType, model);
-  if (support.imageSize) parts.push(`尺寸(imageSize)=${geminiSizes(banana).join("|")}`);
+  if (support.imageSize) parts.push(`尺寸(imageSize)=${imageSizes.join("|")}`);
   if (banana) parts.push(`Banana 3 (${model})：bananaOptions.transparent 透明背景、googleSearch 搜索、layers=split 独立图片或 svg 分层 SVG（需参考图，SVG 仅 1K/2K）`);
   const aspects = IMAGE_ASPECTS[adapterType];
   if (support.aspectRatio && aspects?.length) parts.push(`宽高比(aspectRatio)=${aspects.join("|")}`);
@@ -162,14 +159,15 @@ function imageTraits(adapterType: AdapterType, model: string): string {
 
 /** 视频能力摘要从共享的视频模式和参数表派生。 */
 function videoTraits(adapterType: AdapterType, model: string, videoUploadConfigured: boolean): string {
-  const capability = VIDEO_CAPABILITIES[adapterType as VideoAdapter];
+  const profile = videoOptions(adapterType, model, videoUploadConfigured);
+  const capability = profile?.capabilities;
   if (!capability) return "视频生成";
   const parts: string[] = [];
   parts.push(capability.durations.fixed !== null
     ? `${capability.durations.fixed}s`
     : `${capability.durations.min}-${capability.durations.max}s`);
   parts.push(capability.resolutions.join("|"));
-  const modes = supportedVideoModes(adapterType, model).map((mode) => videoModeLabel(mode, adapterType));
+  const modes = profile.chatModes.map((mode) => videoModeLabel(mode, adapterType));
   if (modes.length) parts.push(`对话生成模式=${modes.join("|")}`);
   if (capability.aspectRatios.length) {
     const field = capability.ratioField === "ratio" ? "ratio" : "aspectRatio";
@@ -183,7 +181,7 @@ function videoTraits(adapterType: AdapterType, model: string, videoUploadConfigu
   const referenceSpec = videoModeSpec(adapterType, model, "reference");
   const limits = referenceMediaLimits(adapterType, model, referenceSpec);
   if (limits.videos) {
-    parts.push(`参考生视频：参考图≤${imageLimit} 张，参考视频≤${limits.videos} 段（对话 / 工作台 / 画布，${videoUploadConfigured ? "本地视频上传服务已配置" : "本地视频上传服务未配置，暂不可用"}）${limits.audios ? `，${limits.audioNeedsVisual ? "对话 / 工作台 / 画布" : "工作台"}参考音频≤${limits.audios} 段` : ""}`);
+    parts.push(`参考生视频：参考图≤${imageLimit} 张，参考视频≤${limits.videos} 段${limits.maxVideoSeconds ? "，合计≤" + limits.maxVideoSeconds + " 秒" : ""}（对话 / 工作台 / 画布，${videoUploadConfigured ? "本地视频上传服务已配置" : "本地视频上传服务未配置，暂不可用"}）${limits.audios ? `，${limits.audioNeedsVisual ? "对话 / 工作台 / 画布" : "工作台"}参考音频≤${limits.audios} 段` : ""}`);
   } else if (videoModeSpec(adapterType, model, "motion-control")) {
     parts.push(`视频工作台·运动控制：角色图 + 一段参考视频（本地素材上传服务${videoUploadConfigured ? "已配置" : "未配置"}）`);
   }

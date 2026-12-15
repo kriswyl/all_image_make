@@ -4,7 +4,7 @@ import { ChatCanvasThinkingLogo } from "../ui/ChatCanvasThinkingLogo";
 import type { ThinkingPresentation } from "./useThinkingPresentation";
 import "./thinking-panel.css";
 
-export function ThinkingPanel({ thinking }: { thinking?: ThinkingPresentation }) {
+export function ThinkingPanel({ thinking, waiting = false }: { thinking?: ThinkingPresentation; waiting?: boolean }) {
   const active = thinking?.finishedAt == null;
   const text = thinking?.text;
   const [open, setOpen] = useState(active);
@@ -23,7 +23,7 @@ export function ThinkingPanel({ thinking }: { thinking?: ThinkingPresentation })
   }, [active, open, text]);
 
   const status = <>
-    <ChatCanvasThinkingLogo active={active} />
+    <ChatCanvasThinkingLogo active={active || waiting} />
     <span role="status">{label}</span>
   </>;
   return (

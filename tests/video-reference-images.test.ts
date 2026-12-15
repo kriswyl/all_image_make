@@ -317,3 +317,37 @@ it("keeps Kling motion-control character images inline and sends the uploaded vi
       .toMatchObject([{ role: "image", originalBytes: large.length, transport: "inline" }]);
   }, { adapter: "kling-video", model: "kling-3.0" });
 });
+
+it("万相 3.0 多视频按顺序上传，超出段数或总时长时在上传前拒绝", async () => {
+  await fixture(async ({ app, context, model, channelId, bodies, uploads }) => {
+    function submit(durations: number[]) {
+      const req = request(app).post("/api/generations/reference-media")
+        .field("payload", JSON.stringify({ model, channelId, prompt: "依次参考", wanVideoMode: "reference" }));
+      durations.forEach((ms, index) => {
+        const clip = Buffer.alloc(48);
+        mp4.copy(clip);
+        clip.writeUInt32BE(12, 0);
+        clip.writeUInt32BE(36, 12);
+        clip.write("moov", 16);
+        clip.writeUInt32BE(28, 20);
+        clip.write("mvhd", 24);
+        clip.writeUInt32BE(1000, 40);
+        clip.writeUInt32BE(ms, 44);
+        req.attach("video", clip, { filename: index + ".mp4", contentType: "video/mp4" });
+      });
+      return req;
+    }
+    expect((await submit([2000,2000,2000,2000,2000,2000]).expect(400)).text).toContain("最多 5 段");
+    expect((await submit([8000,7001]).expect(400)).text).toContain("总时长不能超过 15 秒");
+    expect(uploads).toHaveLength(0);
+    const result = await submit([3000,3000,3000,3000,3000]).expect(202);
+    const id = result.body.data.id;
+    expect((await context.runner.waitFor(id, { timeoutMs: 6000 })).status).toBe("succeeded");
+    expect(uploads).toHaveLength(5);
+    expect(bodies[0]).toMatchObject({ input: { media: [1,2,3,4,5].map(n => ({
+      type: "reference_video", url: "https://imageproxy.example.test/files/" + n,
+    })) } });
+    const reuse = await request(app).get("/api/generations/" + id + "/video-reuse").expect(200);
+    expect(reuse.body.data.slots).toMatchObject([0,1,2,3,4].map(n => ({ name: n + ".mp4", available: true })));
+  }, { adapter: "wan-video", model: "wan3.0-video" });
+});

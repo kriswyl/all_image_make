@@ -138,6 +138,18 @@ export class ConversationMessageRepository {
     return rows.reverse().map((row) => this.messageFromRow(row));
   }
 
+  messagePage(conversationId: string, before: number) {
+    const rows = this.db.prepare("SELECT * FROM messages WHERE conversation_id = ? AND seq < ? ORDER BY seq DESC LIMIT 81")
+      .all(conversationId, before) as DbRow[];
+    const links = this.db.prepare("SELECT asset_id FROM messages WHERE conversation_id = ? AND tool_name = ? AND asset_id IS NOT NULL")
+      .all(conversationId, CONVERSATION_ASSET_LINK) as DbRow[];
+    return {
+      messages: rows.slice(0, 80).reverse().map(row => this.messageFromRow(row)),
+      hasEarlierMessages: rows.length > 80,
+      linkedAssetIds: links.map(row => String(row.asset_id)),
+    };
+  }
+
   listMessagesAfter(conversationId: string, seq: number): ChatMessage[] {
     const rows = this.db.prepare("SELECT * FROM messages WHERE conversation_id = ? AND seq > ? ORDER BY seq ASC").all(conversationId, seq) as DbRow[];
     return rows.map((row) => this.messageFromRow(row));

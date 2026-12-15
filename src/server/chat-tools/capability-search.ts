@@ -28,6 +28,7 @@ export const capabilitySearchSpec: BrainToolSpec = {
 
 const GROUP_LABELS: Record<ChatToolGroup, string> = {
   core: "基础",
+  models: "模型与参数",
   docs: "文档与 PPT",
   image: "图片生成与编辑",
   video: "视频生成",
@@ -39,10 +40,11 @@ const GROUP_LABELS: Record<ChatToolGroup, string> = {
 };
 
 const GROUP_HINTS: Record<Exclude<ChatToolGroup, "core">, RegExp> = {
+  models: /模型|参数|分辨率|支持哪些|model_search|model_inspect/i,
   docs: /(word|docx|excel|xlsx|pdf|ppt|pptx|文档|表格|报告|周报|方案|大纲|导图|xmind|markdown|csv|json|文件|总结|改写|排版)/i,
   image: /(图片|照片|海报|插画|封面|配图|生图|出图|改图|绘图|画一|画个|画张|画两|参考图|抠图|修图|这张图|那张图|这几张图|画面|图中|图里)/i,
-  video: /(视频|动起来|首帧|尾帧|镜头|运镜|字幕)/i,
-  audio: /(音乐|歌曲|写一首|一首歌|配乐|配音|朗读|旁白|音效|翻唱|混音|口播|歌|唱|曲)/i,
+  video: /(视频|动起来|首帧|尾帧|推近|做成动态|\d+\s*秒|镜头|运镜|字幕)/i,
+  audio: /(音乐|歌曲|第.{1,3}首|女声|男声|换个声音|音色|写一首|一首歌|配乐|配音|朗读|旁白|音效|翻唱|混音|口播|歌|唱|曲)/i,
   media: /(视频|原片|全片|短片|概述|大概讲了什么)/i,
   templates: /(模板|分镜|工作流|流程图)/i,
   utility: /(设为画布|设为参考|提示词|润色|优化提示词)/i,
@@ -68,6 +70,7 @@ export interface InitialToolContext {
 export function initialToolGroups(context: InitialToolContext): Set<ChatToolGroup> {
   const groups = new Set<ChatToolGroup>(["core"]);
   const text = context.text ?? "";
+  if (GROUP_HINTS.models.test(text)) groups.add("models");
   if (context.hasDocuments || GROUP_HINTS.docs.test(text)) groups.add("docs");
   if (context.hasAttachments || context.hasImages || GROUP_HINTS.image.test(text)) groups.add("image");
   if (context.hasVideoAttachments || GROUP_HINTS.video.test(text)) groups.add("video");

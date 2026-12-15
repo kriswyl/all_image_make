@@ -1,7 +1,7 @@
 import { BRAND } from "../../shared/brand.generated.js";
 import { assetRef, type GenerateMusicArgs, type GenerateSpeechArgs } from "../../shared/agent-types.js";
 import { formatTtsDialogue, TTS_DEFAULT_VOICE, TTS_VOICES } from "../../shared/tts.js";
-import { isSunoSong, MUSIC_MODE_LABELS, SUNO_DAMOBI_MODEL } from "../../shared/suno.js";
+import { isSunoSong, MUSIC_MODE_LABELS, musicModeOptions } from "../../shared/suno.js";
 import type { GenerationInput } from "../../shared/types.js";
 import { describeAliasChoice, resolveAlias } from "../capabilities.js";
 import type { AssetRow } from "../db.js";
@@ -34,12 +34,13 @@ export function prepareMusicInput(ctx: AudioPreparationContext, args: GenerateMu
   // 大脑有时按工作台的叫法把歌词写进 lyrics：和 prompt 二选一，空串也当没填
   const textPart = (ctx.verbatimPrompt ?? (args.prompt?.trim() || args.lyrics?.trim() || ""));
   let prompt = textPart.trim();
+  const options = musicModeOptions(mode);
   const instrumental = mode === "sound" ? true : args.instrumental ?? false;
 
   if (mode !== "sound" && mode !== "mashup" && mode !== "cover" && !prompt) {
     return failResult("这个音乐模式需要 prompt。请让用户描述风格或提供歌词", "MUSIC_PROMPT_REQUIRED");
   }
-  if (mode === "inspiration" && prompt.length > 500) {
+  if (mode === "inspiration" && prompt.length > options.promptLimit) {
     return failResult("灵感描述最多 500 字，请压缩后再提交", "MUSIC_PROMPT_TOO_LONG");
   }
   if (mode === "custom" && !args.tags?.trim()) {
@@ -74,7 +75,7 @@ export function prepareMusicInput(ctx: AudioPreparationContext, args: GenerateMu
     }
     sourceAssets.push(resolved.asset);
   }
-  if (mode === "cover" && sourceAssets.length !== 1) {
+  if (mode === "cover" && sourceAssets.length !== options.clipCount) {
     return failResult("翻唱需要正好 1 首源歌曲（sourceAssetRefs 给 1 个）", "MUSIC_COVER_SOURCE_REQUIRED");
   }
   if (mode === "cover") {
@@ -82,7 +83,7 @@ export function prepareMusicInput(ctx: AudioPreparationContext, args: GenerateMu
     if (!prompt) return failResult("翻唱需要歌词，请提供要演唱的文本", "MUSIC_PROMPT_REQUIRED");
   }
   if (mode === "mashup") {
-    if (sourceAssets.length !== 2) {
+    if (sourceAssets.length !== options.clipCount) {
       return failResult("混音需要正好 2 首源歌曲（sourceAssetRefs 给 2 个）", "MUSIC_MASHUP_SOURCE_REQUIRED");
     }
     if (sourceAssets[0]!.remoteClipId === sourceAssets[1]!.remoteClipId) {
@@ -97,9 +98,9 @@ export function prepareMusicInput(ctx: AudioPreparationContext, args: GenerateMu
     musicMode: mode,
     musicInstrumental: instrumental,
     musicVersion: args.version,
-    ...(resolution.model === SUNO_DAMOBI_MODEL && (mode === "inspiration" || mode === "custom")
+    ...(options.targetDurations.length
       ? { musicTargetDuration: args.targetDuration } : {}),
-    ...(resolution.model === SUNO_DAMOBI_MODEL && mode === "custom"
+    ...(options.styleControls
       ? { musicStyleWeight: args.styleWeight, musicWeirdness: args.weirdness } : {}),
     ...(["custom", "mashup", "sound"].includes(mode) ? {
       musicTitle: args.title?.trim() || undefined,

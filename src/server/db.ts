@@ -318,6 +318,18 @@ export class AppDatabase {
     return this.config.getChannel(id);
   }
 
+  withChannelChange<T>(change: () => T): T {
+    this.db.exec("SAVEPOINT channel_change");
+    try {
+      const result = change();
+      this.db.exec("RELEASE channel_change");
+      return result;
+    } catch (error) {
+      this.db.exec("ROLLBACK TO channel_change; RELEASE channel_change");
+      throw error;
+    }
+  }
+
   saveChannel(input: ChannelInput, existingId?: string): DbChannel {
     return this.config.saveChannel(input, existingId);
   }
@@ -726,6 +738,17 @@ export class AppDatabase {
     this.tasks.updateDiagnostic(id, result);
   }
 
+  // 仅显式启用时清理已结束任务的诊断。保留任务本身、素材与所有进行中的请求。
+  pruneDiagnostics(days: number, at = Date.now()): number {
+    if (!Number.isInteger(days) || days < 1 || days > 3650) return 0;
+    const cutoff = new Date(at - days * 86400000).toISOString();
+    return Number(this.db.prepare(`DELETE FROM diagnostics WHERE rowid IN (
+      SELECT d.rowid FROM diagnostics d JOIN tasks t ON d.task_id = t.id
+      WHERE d.created_at < ? AND t.status IN ('succeeded', 'cancelled', 'expired', 'failed')
+      AND t.finished_at < ? LIMIT 1000
+    )`).run(cutoff, cutoff).changes);
+  }
+
   listDiagnostics(taskId: string): Diagnostic[] {
     return this.tasks.listDiagnostics(taskId);
   }
@@ -742,6 +765,10 @@ export class AppDatabase {
 
   getConversation(id: string): Conversation | null {
     return this.conversations.getConversation(id);
+  }
+
+  listRecoveryConversations() {
+    return this.conversations.listRecoveryConversations();
   }
 
   listConversations(): Conversation[] {
@@ -1408,6 +1435,10 @@ export class AppDatabase {
 
   listMessages(conversationId: string, limit = 400): ChatMessage[] {
     return this.conversationMessages.listMessages(conversationId, limit);
+  }
+
+  messagePage(conversationId: string, before: number) {
+    return this.conversationMessages.messagePage(conversationId, before);
   }
 
   listMessagesAfter(conversationId: string, seq: number): ChatMessage[] {

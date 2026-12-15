@@ -52,3 +52,19 @@ export function isSunoSong(task: Task, asset: Asset) {
   return Boolean(asset.remoteClipId) && asset.mimeType.startsWith("audio/")
     && task.effectiveParameters?.task !== "sound" && info?.task !== "sound" && info?.model !== "chirp-sfx";
 }
+
+export const MUSIC_KEYS = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+
+
+export function musicModeOptions(mode: MusicMode) {
+  const versions = ["cover", "mashup", "playlist", "sample", "sound"].includes(mode)
+    ? SUNO_V6_VERSIONS.slice(0, 1) : SUNO_V6_VERSIONS;
+  return {
+    versions, promptLimit: mode === "inspiration" ? 500 : 5000,
+    defaultVersion: SUNO_V6_DEFAULT,
+    targetDurations: (mode === "custom" || mode === "inspiration") ? SUNO_TARGET_DURATIONS : [],
+    clipCount: mode === "cover" ? 1 : mode === "mashup" ? 2 : 0,
+    ...(mode === "sound" && { keys: MUSIC_KEYS }),
+    styleControls: mode === "custom",
+  };
+}

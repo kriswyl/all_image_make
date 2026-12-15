@@ -30,7 +30,7 @@ export interface LocalAudioFile {
 
 export interface MediaBucket {
   images: ReferenceImageState[];
-  /** 参考视频可以有多段（Seedance 2.0 三段、2.5 十段），万相/可灵只有一段 */
+  /** 参考视频可以有多段（Seedance 2.0 三段、2.5 十段），可灵只有一段 */
   videos: LocalVideoFile[];
   audios: LocalAudioFile[];
 }

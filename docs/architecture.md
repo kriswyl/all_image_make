@@ -1,6 +1,6 @@
 # ChatCanvas（语布）项目框架
 
-当前源码版本 **2.3.5**。这份文档描述「代码现在长什么样、一次请求怎么走、哪些不变量不能破」，用于接手开发和排查问题。
+当前源码版本 **2.4.8**。这份文档描述「代码现在长什么样、一次请求怎么走、哪些不变量不能破」，用于接手开发和排查问题。
 发布流程见 [PACKAGING.md](../PACKAGING.md)，变更历史见 [CHANGELOG.md](../CHANGELOG.md)，PPT 改造细节见 [document-reliability-development.md](document-reliability-development.md)。
 
 ## 1. 技术栈与运行形态
@@ -238,3 +238,10 @@ objects[] → presentation-object-map.ts   按 cNvPr 名称定位（同名/缺�
 - **整页依赖闭包**（整页替换、母版/版式关系迁移）未实现，不承诺外部 PPT 原位保真编辑。
 - **视觉检查**依赖本机 WPS 与看图模型；没有渲染器时明确报告未验证。
 - 不引入 Python、LibreOffice、Pandoc 或任意代码执行。
+
+## 创作模型能力与只读 MCP
+
+- 生成接口在 `src/shared/generation-schema.ts` 定义传输字段，渠道差异由原有字段矩阵和各模态规则提供。工作台与画布用 `creative-options.ts` 和 `suno.ts` 读取选项。新增参数时先更新相应规则，再在 `creative-model.ts` 选择可公开的字段，补充跨入口测试。
+- `model_search` 只列出已启用的创作模型，按 query 筛选，用 offset 每次取 40 条。`model_inspect` 使用返回的 alias 查询。workbench.parameters 是生成接口参数，视频还要结合 modes 和 localMedia，音乐按 byMode 选择。对话可调用参数以 chat 中的工具签名为准。
+- 只读 MCP 由外部客户端按需启动。执行 npm run build 后，将客户端命令设置为 node，参数依次为 dist/server/server/model-mcp-stdio.js 和目标工作台数据目录下 app.db 的绝对路径。两个路径均建议填绝对路径，使用支持 node:sqlite 的 Node 24 和已安装依赖的项目目录。仅在信任的客户端中配置，模型名称和可用性会暴露给该客户端。
+- 进程仅通过标准输入输出通信，不监听端口，不提供生成、修改配置或读取会话的工具。桌面端不会自动启动该服务。

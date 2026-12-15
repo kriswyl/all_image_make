@@ -365,7 +365,8 @@ export function reconcileCandidates(db: AppDatabase): ReconcileResult {
   for (const candidate of db.listCandidateDocuments()) {
     const root = path.resolve(candidate.baseDir || db.documentsDir);
     const full = path.join(path.resolve(root, candidate.conversationId), candidate.name);
-    if (!fs.existsSync(full)) {
+    try { fs.statSync(full); } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") continue;
       if (db.deleteCandidateDocument(candidate.id)) result.removedOrphans.push(candidate.id);
       db.deletePendingVisualPublish(candidate.id);
       db.specs.releaseFamilyRef(pendingOwner(candidate.id));
@@ -392,7 +393,7 @@ export function cleanupExpiredCandidates(db: AppDatabase, at = Date.now()): stri
     if (db.specs?.hasActiveFamilyRef(candidate.id)) continue;
     const root = path.resolve(candidate.baseDir || db.documentsDir);
     const full = path.join(path.resolve(root, candidate.conversationId), candidate.name);
-    try { fs.rmSync(full, { force: true }); } catch { /* 文件已不存在 */ }
+    try { fs.rmSync(full, { force: true }); } catch { continue; /* 文件被占用时保留登记，下次再试 */ }
     if (db.deleteCandidateDocument(candidate.id)) removed.push(candidate.id);
   }
   return removed;

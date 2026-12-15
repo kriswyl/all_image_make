@@ -1,3 +1,6 @@
+import { useTurnQueue } from "./chat/TurnQueue";
+import { HomeHeading } from "./chat/CreationHome";
+import { groupSteps } from "./chat/rows";
 /**
  * 对话式 Agent 工作区（AGENT_PLAN.md §17）。
  *
@@ -13,9 +16,9 @@
  */
 import { LoadingIndicator } from "./ui/LoadingIndicator";
 import {
-  Brain, Copy, Film, FolderInput, FolderMinus, FolderOpen, Globe, Images, ListTree, MessageSquarePlus, PenLine, Plus, Sparkles, SquarePen, Trash2, Wand2, X,
+  Brain, Copy, Film, FolderInput, FolderMinus, FolderOpen, Globe, Images, ListTree, MessageSquarePlus, PenLine, Plus, Sparkles, SquarePen, Trash2, X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ConversationSidebar } from "./chat/ConversationSidebar";
 import { ProjectDialog } from "./chat/ProjectDialog";
@@ -325,12 +328,17 @@ export function ChatView({
   const reloadView = useCallback(async (id: string) => {
     const seq = ++viewSeq.current;
     try {
-      const next = await api.conversation(id);
+      const next = await api.conversation(id, Number.MAX_SAFE_INTEGER);
       // 期间用户可能已经切走了，别把旧会话的内容写回来
       if (activeIdRef.current !== id) return;
       // 有更新的读/写发出去了，这份是旧快照
       if (seq !== viewSeq.current) return;
-      setView(next);
+      setView(current => {
+        const first = next.messages[0]?.seq;
+        if (current?.id !== id || !next.hasEarlierMessages || !first || !current.messages.some(m => m.seq === first)) return next;
+        const earlier = current.messages.filter(m => m.seq < first);
+        return { ...next, messages: [...earlier, ...next.messages], hasEarlierMessages: current.hasEarlierMessages };
+      });
       setStatus(next.running ? "running" : next.status);
     } catch (error) {
       // 这个会话没了（在别处删掉、或者本窗口刚删）：把指针放掉。
@@ -460,9 +468,38 @@ export function ChatView({
 
   /** 用户主动往回翻 = 不再跟着最新消息走（往下滚不解除，只有向上才解除） */
   const touchY = useRef(0);
+  const loadingEarlier = useRef(false);
+  const scrollAnchor = useRef<{ id: string; height: number; top: number } | null>(null);
+  useLayoutEffect(() => {
+    const anchor = scrollAnchor.current;
+    scrollAnchor.current = null;
+    const node = threadRef.current;
+    if (node && anchor && anchor.id === view?.id) {
+      node.scrollTop = anchor.top + node.scrollHeight - anchor.height;
+    }
+  }, [view?.id, view?.messages[0]?.id]);
+
+  async function loadEarlier() {
+    const before = view?.messages[0]?.seq;
+    if (!view?.hasEarlierMessages || !before || loadingEarlier.current) return;
+    loadingEarlier.current = true;
+    try {
+      const page = await api.conversation(view.id, before);
+      const node = threadRef.current;
+      if (!node || activeIdRef.current !== view.id || viewRef.current?.messages[0]?.seq !== before) return;
+      onNavigateTurn();
+      scrollAnchor.current = { id: view.id, height: node.scrollHeight, top: node.scrollTop };
+      setView(current => current?.id === view.id && current.messages[0]?.seq === before
+        ? { ...current, messages: [...page.messages, ...current.messages], hasEarlierMessages: page.hasEarlierMessages }
+        : current);
+    } catch (error) { toastError(error); }
+    finally { loadingEarlier.current = false; }
+  }
+
   function onThreadScroll(event: React.UIEvent<HTMLDivElement>) {
     if (!active) return;
     const { scrollTop, scrollHeight, clientHeight } = event.currentTarget;
+    if (scrollTop < 100 && scrollTop < previousThreadScrollTop.current) void loadEarlier();
     if (scrollTop < previousThreadScrollTop.current && scrollHeight - scrollTop - clientHeight >= 160) {
       forcedScrollConversation.current = null;
     }
@@ -1060,6 +1097,9 @@ export function ChatView({
 
   const latestPresentationResult = view?.messages.filter(message => message.role === "tool" && message.toolName === "doc_convert").at(-1);
   const rows = useMemo(() => buildRows(view?.messages ?? []), [view?.messages]);
+  const home = Boolean(view && !rows.length && !draft && !reasoning && status === "idle");
+  const queue = useTurnQueue(activeId ?? "", Boolean(active && activeId && view?.id === activeId && status === "idle" && !compressing && !uploading && !busy),
+    () => activeId ? reloadView(activeId) : undefined);
   const turns = useMemo(() => {
     const entries: ConversationTurn[] = [];
     for (const row of rows) {
@@ -1143,6 +1183,7 @@ export function ChatView({
 
   async function copyMessages(messages: ChatMessage[], wholeConversation = false) {
     try {
+      if (wholeConversation && view?.hasEarlierMessages) messages = (await api.conversation(view.id)).messages;
       const text = wholeConversation
         ? formatChatForClipboard(messages, (id) => assetsById.get(id), view ?? undefined)
         : formatMessageForClipboard(messages, (id) => assetsById.get(id));
@@ -1275,19 +1316,12 @@ export function ChatView({
         onClose={() => setDeleteTarget(null)} onConfirm={() => removeConversation(deleteTarget.id)} /> : null}
       {active && trashOpen ? <ConversationTrashDialog onClose={() => setTrashOpen(false)} onRestore={restoreConversation} /> : null}
 
-      <section className="chat-main">
+      <section className={home ? "chat-main creation-home" : "chat-main"}>
         {!view ? (
           <div className="chat-blank">
             {brains.length ? (
               <>
-                <Wand2 size={22} />
-                <h2>对话式创作</h2>
-                <p>建一个会话就能直接说：</p>
-                <ul>
-                  <li>「画一只戴草帽的橘猫，水彩风」——自动挑合适的模型</li>
-                  <li>「把它手里的东西换成咖啡杯」——看着当前这张图改</li>
-                  <li>「刚才那张做成 5 秒视频，镜头慢慢推近」——接着上一张往下走</li>
-                </ul>
+                <HomeHeading />
                 <button type="button" className="primary-button" onClick={() => void createConversation()}>
                   <MessageSquarePlus size={14} />新建会话
                 </button>
@@ -1338,6 +1372,7 @@ export function ChatView({
               </div>
             </header>
 
+            {home && <HomeHeading />}
             <div className="chat-thread-frame">
               <div
                 className="chat-thread"
@@ -1348,13 +1383,14 @@ export function ChatView({
                 onTouchMove={onThreadTouchMove}
               >
               <div className="chat-thread-inner" ref={threadInnerRef}>
-              {!rows.length && !hasStream ? (
+              {view.hasEarlierMessages && <button className="ghost" type="button" onClick={() => void loadEarlier()}>加载更早的消息</button>}
+              {!rows.length && !hasStream && !running ? (
                 <div className="chat-thread-empty">
                   <p>{view.toolScope === "all" ? "可以提问、处理文档、生成素材，或把它们组合成一项任务。" : plainChat ? "说一句话开始聊天，可以提问、讨论、写作或分析。" : "说一句话开始。可以画图、改图、拆剧本做分镜，也能生成视频、音乐和配音。"}</p>
                 </div>
               ) : null}
 
-              {rows.map((row) => {
+              {groupSteps(rows, (row) => {
                 if (row.kind === "user") return withMessageCopy(row, <UserBubble message={row.message}
                   asset={row.message.assetId ? assetsById.get(row.message.assetId) : undefined}
                   lookupAsset={(id) => assetsById.get(id)} onPreview={setPreview} />);
@@ -1431,14 +1467,19 @@ export function ChatView({
               ) : null}
             </div>
 
+            {queue.panel}
             <Composer
+              home={home}
+              enqueue={queue.enqueue}
+              waiting={status === "waiting_task" || status === "awaiting_confirmation"}
+              canSteer={running && view.toolScope === "all" && !compressing}
               key={view.id}
               conversationId={view.id}
               running={running || compressing}
               uploading={uploading || changingScope || changingWeb}
               imageVisionWarning={!view.visionEnabled ? "本会话已关闭看图，可在「对话设置」开启。"
                 : view.visionBlocked ? "当前模型不接受图片输入，可切换到支持看图的模型。" : undefined}
-              placeholder={activeWorkspace ? "在这个工作区开始任务，输入 $ 可以调用 Skill…" : plainChat ? "聊聊你的想法，或提出问题…" : canvasImages.length
+              placeholder={home && !activeWorkspace ? "写下想法，或拖入参考素材…" : activeWorkspace ? "在这个工作区开始任务，输入 $ 可以调用 Skill…" : plainChat ? "聊聊你的想法，或提出问题…" : canvasImages.length
                 ? canvasImages.length > 1
                   ? `画布 ${canvasImages.length} 张（① 首帧 ${assetRef(canvasImages[0]!.id)} / ② 尾帧${canvasImages[1] ? ` ${assetRef(canvasImages[1].id)}` : ""}${canvasImages.length > 2 ? " / 其余参考" : ""}），直接说怎么改…`
                   : `画布 1 张（① 首帧 / 主图 ${assetRef(canvasImages[0]!.id)}），直接说怎么改…`
@@ -1515,7 +1556,7 @@ export function ChatView({
                 </span>
               ) : null}</>}
               onSend={(...args) => void sendWithFiles(...args)}
-              onInterrupt={() => void interrupt()}
+              onInterrupt={() => { queue.pause(); void interrupt(); }}
               onAssetAttached={(assetId) => plainChat || libraryAttachments ? toggleChatAsset(assetId) : addCanvasBatch([assetId])}
               plainAttachments={plainChat}
               maxImageAttachments={attachmentLimit}
@@ -1555,7 +1596,7 @@ export function ChatView({
         onPreview={(asset) => { setLibraryPreview(asset); setPreview(asset.id); }}
         onApply={applyLibrarySelection}
         onUpload={uploadLibraryFiles}
-        removableLibraryIds={new Set(view.messages.flatMap((message) => message.assetLink && message.assetId ? [message.assetId] : []))}
+        removableLibraryIds={new Set(view.linkedAssetIds ?? view.messages.flatMap((message) => message.assetLink && message.assetId ? [message.assetId] : []))}
         onAddToBoard={unified ? ({ asset, prompt }) => {
           setLibraryOpen(false);
           setBoardAsset({ assetId: asset.id, title: asset.title ?? undefined, prompt });

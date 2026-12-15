@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
+import { videoOptions } from "../shared/creative-options";
+import { useCallback, useMemo, useEffect, useState } from "react";
 import { Film, Plus } from "lucide-react";
 import { api } from "./api";
 import { confirmGeneration } from "./generation-confirm";
@@ -13,14 +14,14 @@ import { VideoComposer, VideoComposerPlaceholder } from "./video/VideoComposer";
 import { VideoResultPanel } from "./video/VideoResultPanel";
 import { buildKlingMedia, buildMinimaxMedia, buildSeedanceMedia, buildWanMedia, mediaDuration } from "./video/media-builders";
 import type { MediaBucketsController } from "./hooks/useMediaBuckets";
-import { MINIMAX_REFERENCE_LIMITS, VIDEO_CAPABILITIES, type VideoAdapter } from "../shared/video-capabilities";
+import { MINIMAX_REFERENCE_LIMITS, type VideoAdapter } from "../shared/video-capabilities";
 import { supportsVideoReferenceImageUpload } from "../shared/video-reference-image-policy";
 import type { VideoTaskReuse } from "../shared/video-reuse";
 import { VideoTaskReuseDialog, type ReuseFile } from "./video/VideoTaskReuseDialog";
 import {
   applySnapshotToDraft, defaultVideoDraft, draftKey, reconcileVideoDraft, type VideoDraft,
 } from "../shared/video-draft";
-import { referenceMediaCombinationError, maxImagesForMode, referenceMediaLimits, referenceVideoDurationRange, resolveStudioMode, studioAssetSpec, studioModeForConcrete, videoModeLabel, videoModesFor, videoUsesGenericImages } from "../shared/video-modes";
+import { videoTotalError, referenceMediaCombinationError, maxImagesForMode, referenceMediaLimits, referenceVideoDurationRange, resolveStudioMode, studioAssetSpec, studioModeForConcrete, videoModeLabel, videoModesFor, videoUsesGenericImages } from "../shared/video-modes";
 import { GEMINI_OMNI_VIDEO_ADAPTER, geminiOmniVideoParameters } from "../shared/gemini-omni-video";
 import type { Channel, GenerationInput, Task } from "../shared/types";
 
@@ -54,12 +55,12 @@ export function VideoGenerateView(props: {
 }) {
   const channel = props.channels.find((item) => item.id === props.selectedChannelId);
   const adapterType = channel?.adapterType as VideoAdapter | undefined;
-  const caps = adapterType ? VIDEO_CAPABILITIES[adapterType] : null;
   // 需要参考视频的模式（视频编辑/延长、运动控制）要先把文件传到渠道的上传服务；
   // 渠道没配 uploadEndpoint 时这些模式没有可用入口，就不列出来，避免点进去只能卡住
   const localVideoUploadConfigured = Boolean(channel?.uploadEndpoint?.trim());
-  const modes = videoModesFor(adapterType, props.selectedModel)
-    .filter((item) => !item.needsReferenceVideo || referenceMediaLimits(adapterType, props.selectedModel, item, localVideoUploadConfigured).videos > 0);
+  const profile = useMemo(() => videoOptions(adapterType, props.selectedModel, localVideoUploadConfigured), [adapterType, props.selectedModel, localVideoUploadConfigured]);
+  const caps = profile?.capabilities ?? null;
+  const modes = profile?.studioModes ?? [];
 
   /** 每个渠道记一个当前模式，切渠道/切模型后按新能力复核 */
   const [modeByAdapter, setModeByAdapter] = usePersistentState<Record<string, string>>("studio:mode", {});
@@ -83,7 +84,7 @@ export function VideoGenerateView(props: {
   const key = draftKey(adapterType, spec?.id);
   const bucket = props.media.get(key);
   const maxImages = spec ? maxImagesForMode(adapterType, props.selectedModel, spec.id) : caps?.maxReferenceImages ?? 0;
-  /** 参考视频/音频各能放几段：Seedance 2.0 三段、2.5 十段，万相/可灵各一段 */
+  /** 参考视频/音频各能放几段：Seedance 2.0 三段、2.5 十段，可灵一段 */
   const mediaLimits = referenceMediaLimits(adapterType, props.selectedModel, spec, localVideoUploadConfigured);
   const draft = drafts[key] ?? defaultVideoDraft(adapterType, spec?.id);
   const reading = props.media.reading || readingVideo;
@@ -146,7 +147,7 @@ export function VideoGenerateView(props: {
    * 一次选多段视频。
    *
    * Seedance 2.0 能放 3 段、2.5 能放 10 段，逐个点选太笨；文件对话框里多选一起进来。
-   * 只有 1 段额度的渠道（万相/可灵）取最后一段并说明，免得用户以为传了 3 段其实只剩 1 段。
+   * 只有 1 段额度的渠道（可灵）取最后一段并说明，免得用户以为传了 3 段其实只剩 1 段。
    */
   async function selectVideos(files: File[]) {
     if (!files.length) return;
@@ -278,6 +279,8 @@ export function VideoGenerateView(props: {
       images: bucket.images.length, videos: bucket.videos.length, audios: bucket.audios.length,
     });
     if (combinationError) return props.onToast("error", combinationError);
+    const timeError = videoTotalError(mediaLimits, bucket.videos.reduce((sum, item) => sum + item.duration, 0));
+    if (timeError) return props.onToast("error", timeError);
     if (adapterType === "minimax-video") {
       if (bucket.videos.reduce((sum, item) => sum + item.duration, 0) > MINIMAX_REFERENCE_LIMITS.maxSecondsPerKind) return props.onToast("error", "参考视频总时长不能超过 15 秒");
       if (bucket.audios.reduce((sum, item) => sum + item.duration, 0) > MINIMAX_REFERENCE_LIMITS.maxSecondsPerKind) return props.onToast("error", "参考音频总时长不能超过 15 秒");
@@ -362,7 +365,7 @@ export function VideoGenerateView(props: {
       const genericImages = videoUsesGenericImages(adapterType) || !spec
         ? bucket.images.map((item) => item.file)
         : [];
-      const task = (adapterType === "seedance-video" || adapterType === "minimax-video") && (uploadVideos.length || uploadAudios.length)
+      const task = (adapterType === "seedance-video" || adapterType === "minimax-video" || uploadVideos.length > 1) && (uploadVideos.length || uploadAudios.length)
         ? await api.generateWithReferenceMedia(input, { videos: uploadVideos, audios: uploadAudios })
         : uploadVideos[0] ? await api.generateWithReferenceVideo(input, uploadVideos[0])
           : await api.generate(input, genericImages);
@@ -402,6 +405,8 @@ export function VideoGenerateView(props: {
       return props.onToast("error", combinationError ?? "原渠道当前无法接受这些参考视频或音频，请检查上传设置");
     }
     const { min, max } = referenceVideoDurationRange(targetSpec.id, data.orientation, adapter);
+    const timeError = videoTotalError(limits, videos.reduce((sum, item) => sum + (item.duration ?? 0), 0));
+    if (timeError) return props.onToast("error", timeError);
     if (videos.some(({ duration = 0 }) => duration < min || duration > max)) {
       return props.onToast("error", `请更换不符合当前模式时长要求（${min}–${max} 秒）的参考视频`);
     }

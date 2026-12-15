@@ -91,7 +91,9 @@ export function ImageSkillCard({ conversationId, runId, canConfirm, onConfirmed,
 
   if (!run) return error ? <p className="image-skill-error" role="alert">{error}</p> : null;
   const editable = !run.confirmed && canConfirm;
-  const dimensions = run.target.size ?? run.target.aspectRatio;
+  const dimensions = [run.target.size ?? run.target.aspectRatio, run.target.imageSize,
+    run.target.quality && "质量 " + run.target.quality, run.target.complexity && "复杂度 " + run.target.complexity,
+    run.target.watermark === undefined ? null : run.target.watermark ? "有水印" : "无水印"].filter(Boolean).join(" · ");
 
   return <section className="image-skill-card" aria-label="样片出图方案">
     <header><FolderOpen size={16} /><strong>{run.confirmed ? "样片出图结果" : "样片出图方案"}</strong>

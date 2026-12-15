@@ -316,7 +316,7 @@ export const api = {
     body: JSON.stringify({ prompt, target }),
   }),
   conversations: () => request<Array<ConversationSummary & { running: boolean }>>("/api/conversations"),
-  conversation: (id: string) => request<ConversationView & { running: boolean }>(`/api/conversations/${id}`),
+  conversation: (id: string, before?: number) => request<ConversationView & { running: boolean }>(`/api/conversations/${id}${before ? "?before=" + before : ""}`),
   createConversation: (input: ConversationInput = {}) => request<ConversationView>("/api/conversations", {
     method: "POST",
     body: JSON.stringify(input),
@@ -340,6 +340,7 @@ export const api = {
     method: "POST",
     body: JSON.stringify({ text, ...(assetRefs.length ? { assetRefs } : {}), videoFrames, ...(libraryAssetIds.length ? { libraryAssetIds } : {}) }),
   }),
+  supplement: (id: string, text: string) => request<{ accepted: true }>(`/api/conversations/${id}/supplement`, { method: "POST", body: JSON.stringify({ text }) }),
   interruptConversation: (id: string) => request<{ interrupted: boolean }>(`/api/conversations/${id}/interrupt`, { method: "POST" }),
   /**
    * 往对话里传图（需求.md 问题 4）。

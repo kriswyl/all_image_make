@@ -23,7 +23,7 @@ interface ChannelLike {
 }
 
 interface UploadFlags {
-  /** 本地参考视频的段数（Seedance 最多十段，万相/可灵一段） */
+  /** 本地参考视频的段数（Seedance 最多十段，可灵一段） */
   referenceVideoUploads?: number;
   referenceAudioUploads?: number;
   referenceImageCount?: number;
@@ -119,7 +119,7 @@ export function assertVideoModeRequest(channel: ChannelLike, input: GenerationIn
   }
 
   // 参考视频 / 音频的段数按渠道 + 模型的上限复核：Seedance 2.0 各 3 段、
-  // 2.5 各 10 段，万相/可灵各 1 段。接口不能只信界面给的段数。
+  // 2.5 各 10 段，可灵 1 段。接口不能只信界面给的段数。
   const limits = referenceMediaLimits(adapter, input.model, spec);
   const videoCount = (uploads.referenceVideoUploads ?? 0) + media.filter((item) => VIDEO_TYPES.has(item.type)).length;
   const audioCount = (uploads.referenceAudioUploads ?? 0) + media.filter((item) => AUDIO_TYPES.has(item.type)).length;

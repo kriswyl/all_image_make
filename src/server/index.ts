@@ -33,7 +33,13 @@ const server = app.listen(port, "127.0.0.1", () => {
   if (orphanRefs) console.log(`释放了 ${orphanRefs} 条已无断点的家族保护引用`);
   // 低频清理跑在同一进程里，不引入独立常驻进程；unref 保证不阻止退出。
   void purgeExpiredConversationTrash(context.db);
+  const pruneDiagnostics = () => {
+    try { context.db.pruneDiagnostics(Number(process.env.DIAGNOSTIC_RETENTION_DAYS)); }
+    catch (error) { console.warn("清理过期诊断失败", error); }
+  };
+  pruneDiagnostics();
   const sweep = setInterval(() => {
+    pruneDiagnostics();
     cleanupExpiredCandidates(context.db);
     void purgeExpiredConversationTrash(context.db);
   }, 6 * 60 * 60 * 1000);

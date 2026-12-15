@@ -262,7 +262,7 @@ export function VideoComposer(props: VideoComposerProps) {
   const filled = bucket.images.length;
   const hasVideoSlot = Boolean(spec?.acceptsReferenceVideo || spec?.needsReferenceVideo);
   const hasAudioSlot = Boolean(spec?.acceptsReferenceAudio);
-  /** 参考视频/音频各能放几段：Seedance 按版本上限，万相/可灵各一段 */
+  /** 参考视频/音频各能放几段：Seedance 按版本上限，可灵一段 */
   const mediaLimits = referenceMediaLimits(props.adapter, props.model, spec);
   const canUploadVideo = referenceMediaLimits(props.adapter, props.model, spec, Boolean(channel?.uploadEndpoint?.trim())).videos > 0;
   const minimaxTextOnly = props.adapter === "minimax-video" && spec?.id === "prompt" && !filled && !bucket.videos.length && !bucket.audios.length;
@@ -336,7 +336,7 @@ export function VideoComposer(props: VideoComposerProps) {
     if (!count) return null;
     const parts = [
       bucket.images.length ? `${bucket.images.length} 张图` : "",
-      bucket.videos.length ? `${bucket.videos.length} 段视频` : "",
+      bucket.videos.length ? `${bucket.videos.length} 段视频` + (mediaLimits.maxVideoSeconds ? `（合计 ${Number(bucket.videos.reduce((sum, v) => sum + v.duration, 0).toFixed(2))}/${mediaLimits.maxVideoSeconds} 秒）` : "") : "",
       bucket.audios.length ? `${bucket.audios.length} 段音频` : "",
     ].filter(Boolean).join(" + ");
     return `已放 ${parts}：按「参考生视频」提交`;
@@ -351,8 +351,7 @@ export function VideoComposer(props: VideoComposerProps) {
   /**
    * 素材入口：哪些能传、为什么不能传、已经有了能不能换，都在同一处算。
    *
-   * 视频 / 音频上游各只收一段，但入口不再「传过就消失」——再点一次是替换，
-   * 不用先把旧的删掉。
+   * 单段模式支持替换，多段模式按剩余额度追加。
    */
   const options = assetOptions({
     maxImages,

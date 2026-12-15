@@ -100,7 +100,7 @@ export const AGENT_TOOL_NAMES = [
   "doc_convert",
   "presentation_spec_update",
   "plan_update",
-  "capability_search",
+  "capability_search", "model_search", "model_inspect",
   "board_read",
   "board_apply",
   "board_generate",
@@ -154,6 +154,8 @@ export const agentToolLabels: Record<AgentToolName, string> = {
   presentation_spec_update: "记录制作要求",
   plan_update: "更新任务计划",
   capability_search: "查找能力",
+  model_search: "查找模型",
+  model_inspect: "查看模型参数",
   board_read: "读无限画布",
   board_apply: "修改无限画布",
   board_generate: "无限画布生成",
@@ -657,6 +659,8 @@ export interface ConversationUsage {
 }
 
 export interface ConversationView extends Conversation {
+  hasEarlierMessages?: boolean;
+  linkedAssetIds?: string[];
   /** The current channel and model previously rejected image inputs. */
   visionBlocked?: boolean;
   contextSummary: { text: string; throughSeq: number } | null;

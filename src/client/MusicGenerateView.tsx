@@ -17,7 +17,7 @@ import { MusicLyricsDialog } from "./views/MusicLyrics";
 import { musicPlayer } from "./music-player";
 import { useWorkspaceActive } from "./WorkspaceSurface";
 import { MusicFullscreen, MusicPlayerBar, MusicQueue } from "./views/MusicPlayerViews";
-import { isSunoSong, isSunoV6Version, SUNO_DAMOBI_MODEL, SUNO_TARGET_DURATIONS, SUNO_V6_DEFAULT, SUNO_V6_VERSIONS, type SunoSourceSelection } from "../shared/suno";
+import { isSunoSong, isSunoV6Version, MUSIC_KEYS, musicModeOptions, SUNO_V6_DEFAULT, SUNO_V6_VERSIONS, type SunoSourceSelection } from "../shared/suno";
 import "./views/music-workbench.css";
 
 const MUSIC_MODE_SPECS: Array<{ value: MusicMode; label: string; hint: string }> = [
@@ -38,31 +38,6 @@ const MUSIC_IDEAS = [
   { label: "深夜散步", icon: Moon, prompt: "适合深夜散步的舒缓音乐，慵懒的鼓点和柔和的电钢琴" },
 ];
 const MUSIC_STYLES = ["流行", "民谣", "摇滚", "电子", "古典", "嘻哈"];
-
-/** 每个模式真正能选的 mv 不同，别让用户选到一个必然被上游拒绝的版本 */
-const MUSIC_VERSION_SPECS: Array<{ value: string; label: string }> = [
-  { value: "chirp-v3-5", label: "v3.5" },
-  { value: "chirp-v3-5-tau", label: "v3.5 Tau" },
-  { value: "chirp-v4", label: "v4" },
-  { value: "chirp-v4-tau", label: "v4 Tau" },
-  { value: "chirp-auk-turbo", label: "v4.5 Turbo" },
-  { value: "chirp-auk", label: "v4.5" },
-  { value: "chirp-bluejay", label: "v4.5+" },
-  { value: "chirp-crow", label: "v5" },
-  { value: "chirp-fenix", label: "v5.5" },
-];
-
-const MUSIC_VERSION_VALUES: Record<MusicMode, string[]> = {
-  inspiration: ["chirp-v3-5", "chirp-v4", "chirp-auk", "chirp-bluejay", "chirp-crow", "chirp-fenix"],
-  custom: ["chirp-v3-5", "chirp-v4", "chirp-auk", "chirp-bluejay", "chirp-crow", "chirp-fenix"],
-  cover: ["chirp-v3-5-tau", "chirp-v4-tau", "chirp-auk-turbo", "chirp-auk", "chirp-bluejay", "chirp-crow", "chirp-fenix"],
-  playlist: ["chirp-v3-5-tau", "chirp-v4-tau", "chirp-auk-turbo", "chirp-auk", "chirp-bluejay", "chirp-crow", "chirp-fenix"],
-  mashup: ["chirp-crow", "chirp-fenix"],
-  sound: ["chirp-crow", "chirp-fenix"],
-  sample: ["chirp-crow", "chirp-fenix"],
-};
-
-const MUSIC_KEYS = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
 
 const MUSIC_DRAFT_PREFIX = "vector-image:music-draft:";
 
@@ -91,7 +66,6 @@ export function MusicGenerateView(props: {
   const [tags, setTags] = usePersistentState("tags", "", MUSIC_DRAFT_PREFIX);
   const [negativeTags, setNegativeTags] = usePersistentState("negativeTags", "", MUSIC_DRAFT_PREFIX);
   const [instrumental, setInstrumental] = usePersistentState("instrumental", false, MUSIC_DRAFT_PREFIX);
-  const [version, setVersion] = usePersistentState("version", "chirp-v3-5", MUSIC_DRAFT_PREFIX);
   const [v6Version, setV6Version] = usePersistentState("v6Version", SUNO_V6_DEFAULT, MUSIC_DRAFT_PREFIX);
   const [targetDuration, setTargetDuration] = usePersistentState("targetDuration", "auto", MUSIC_DRAFT_PREFIX);
   const [styleWeight, setStyleWeight] = usePersistentState("styleWeight", "", MUSIC_DRAFT_PREFIX);
@@ -115,27 +89,17 @@ export function MusicGenerateView(props: {
   const modeSpec = MUSIC_MODE_SPECS.find((item) => item.value === mode) ?? MUSIC_MODE_SPECS[0]!;
   const custom = mode === "custom";
   const sound = mode === "sound";
-  const damobi = props.selectedModel === SUNO_DAMOBI_MODEL;
-  const targetDurationAvailable = damobi && (custom || mode === "inspiration");
+  const { versions: versionOptions, promptLimit, targetDurations, styleControls } = useMemo(() => musicModeOptions(mode), [mode]);
+  const targetDurationAvailable = targetDurations.length > 0;
   const needsPrompt = mode !== "sound" && mode !== "mashup";
   const activePrompt = mode === "cover" ? coverPrompt : mode === "mashup" ? mashupPrompt : prompt;
   const setActivePrompt = mode === "cover" ? setCoverPrompt : mode === "mashup" ? setMashupPrompt : setPrompt;
-  const promptLimit = mode === "inspiration" ? 500 : 5000;
-  const allowedVersions = MUSIC_VERSION_VALUES[mode];
-  const versionOptions = damobi
-    ? (mode === "cover" || mode === "mashup" || mode === "playlist" || mode === "sample" ? SUNO_V6_VERSIONS.slice(0, 1) : SUNO_V6_VERSIONS)
-    : MUSIC_VERSION_SPECS.filter((item) => allowedVersions.includes(item.value));
-
-  // 切换模式时把版本收敛到该模式支持的集合，避免界面留着一个上游不认的 mv
-  useEffect(() => {
-    if (!damobi && !allowedVersions.includes(version)) setVersion(allowedVersions[0]!);
-  }, [mode, damobi, allowedVersions, version, setVersion]);
-  const requestedVersion = damobi ? (isSunoV6Version(v6Version) ? v6Version : SUNO_V6_DEFAULT) : version;
+  const requestedVersion = isSunoV6Version(v6Version) ? v6Version : SUNO_V6_DEFAULT;
   const effectiveVersion = versionOptions.find(item => item.value === requestedVersion)?.value ?? versionOptions[0]!.value;
   const resultTask = props.activeTask ?? props.tasks[0] ?? null;
   const taskVersion = resultTask?.effectiveParameters?.mv;
   const taskVersionLabel = typeof taskVersion === "string"
-    ? ([...SUNO_V6_VERSIONS, ...MUSIC_VERSION_SPECS].find((item) => item.value === taskVersion)?.label ?? taskVersion)
+    ? (SUNO_V6_VERSIONS.find((item) => item.value === taskVersion)?.label ?? taskVersion)
     : undefined;
 
   /**
@@ -263,7 +227,7 @@ export function MusicGenerateView(props: {
       if (custom) return props.onToast("error", "请输入歌词");
       return props.onToast("error", mode === "cover" ? "请输入翻唱歌词" : "请描述想要的音乐");
     }
-    if (mode === "inspiration" && text.length > 500) return props.onToast("error", "灵感描述最多 500 字");
+    if (mode === "inspiration" && text.length > promptLimit) return props.onToast("error", "灵感描述最多 500 字");
     if (custom && !tags.trim()) return props.onToast("error", "自定义模式需要填写曲风");
     if (mode === "cover" && !coverSource) return props.onToast("error", "请选择当前渠道的一首源歌曲");
     if (mode === "mashup" && mashupSources.length !== 2) return props.onToast("error", "请选择当前渠道的两首不同歌曲");
@@ -271,7 +235,7 @@ export function MusicGenerateView(props: {
     if (sound && soundTempo !== "" && (!Number.isInteger(soundTempo) || soundTempo < 20 || soundTempo > 300)) {
       return props.onToast("error", "BPM 必须是 20 到 300 之间的整数");
     }
-    if (damobi && custom && [styleWeight, weirdness].some(value => value !== "" && (!Number.isFinite(Number(value)) || Number(value) < 0 || Number(value) > 100))) {
+    if (styleControls && [styleWeight, weirdness].some(value => value !== "" && (!Number.isFinite(Number(value)) || Number(value) < 0 || Number(value) > 100))) {
       return props.onToast("error", "风格强度和创意偏离度须在 0 到 100 之间");
     }
 
@@ -298,7 +262,7 @@ export function MusicGenerateView(props: {
         musicInstrumental: mode === "sound" ? true : instrumental,
         musicVersion: effectiveVersion,
         ...(targetDurationAvailable && targetDuration !== "auto" ? { musicTargetDuration: Number(targetDuration) } : {}),
-        ...(damobi && custom ? {
+        ...(styleControls ? {
           musicStyleWeight: styleWeight === "" ? undefined : Number(styleWeight) / 100,
           musicWeirdness: weirdness === "" ? undefined : Number(weirdness) / 100,
         } : {}),
@@ -543,12 +507,12 @@ export function MusicGenerateView(props: {
               ) : null}
 
               <div className="music-quick-settings">
-                {!sound || !damobi ? <label className="field">
+                {!sound ? <label className="field">
                   <span>Suno 版本</span>
                   <SelectMenu
                     value={effectiveVersion}
                     options={versionOptions.map((item) => ({ value: item.value, label: item.label }))}
-                    onChange={damobi ? setV6Version : setVersion}
+                    onChange={setV6Version}
                     disabled={submitting}
                     ariaLabel="Suno 版本"
                     className="param-select"
@@ -557,7 +521,7 @@ export function MusicGenerateView(props: {
                 </label> : <span className="field-hint">Suno 音效模型</span>}
                 {targetDurationAvailable ? <label className="field">
                   <span>目标时长</span>
-                  <SelectMenu value={targetDuration} options={[{ value: "auto", label: "自动" }, ...SUNO_TARGET_DURATIONS.map(seconds => ({ value: String(seconds), label: seconds + " 秒" }))]}
+                  <SelectMenu value={targetDuration} options={[{ value: "auto", label: "自动" }, ...targetDurations.map(seconds => ({ value: String(seconds), label: seconds + " 秒" }))]}
                     onChange={setTargetDuration} disabled={submitting} ariaLabel="目标时长" className="param-select" minWidth={110} />
                 </label> : null}
                 {mode === "sound" ? (
@@ -591,7 +555,7 @@ export function MusicGenerateView(props: {
 
               <details className="advanced-panel music-advanced">
                 <summary><ChevronRight size={14} className="music-disclosure" />高级设置</summary>
-                {damobi && custom ? <div className="field-row">
+                {styleControls ? <div className="field-row">
                   <label className="field"><span>风格强度（%）</span><input type="number" min={0} max={100} placeholder="默认"
                     value={styleWeight} disabled={submitting} onChange={event => setStyleWeight(event.target.value)} /></label>
                   <label className="field"><span>创意偏离度（%）</span><input type="number" min={0} max={100} placeholder="默认"

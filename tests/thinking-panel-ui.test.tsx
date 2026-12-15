@@ -108,3 +108,28 @@ it("现有 SSE 事件驱动思考展示，完成快照附在回复上，重试�
     expect(ui.thinking).toMatchObject({ text: "新的一轮", finishedAt: null });
   } finally { await act(async () => root.unmount()); }
 });
+
+it("首个可见回复之前保留品牌动效，协议字段和空白不算正文", async () => {
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  const active = () => host.querySelector(".chatcanvas-thinking-logo[data-active=true]");
+  try {
+    for (const content of ["", "{", '{"say":" ","tool":', '{"tool":"generate_image"}']) {
+      await act(async () => root.render(<StreamingBubble content={content} />));
+      expect(active()).not.toBeNull();
+      expect(host.querySelector(".chat-caret")).toBeNull();
+    }
+    const thinking = { text: "读取完成", startedAt: 0, finishedAt: 1000 };
+    await act(async () => root.render(<StreamingBubble thinking={thinking} content='{"say":' />));
+    expect(active()).not.toBeNull();
+    await act(async () => root.render(<StreamingBubble thinking={thinking} content='{"say":"你好' />));
+    expect(active()).toBeNull();
+    expect(host.textContent).toContain("你好");
+    await act(async () => root.render(<StreamingBubble plain content="  " />));
+    expect(active()).not.toBeNull();
+    await act(async () => root.render(<StreamingBubble plain content="你好" />));
+    expect(active()).toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+  }
+});

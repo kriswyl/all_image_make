@@ -4,7 +4,7 @@
 >
 > 本项目源码公开，但**未采用任何开源许可证**（All rights reserved）。你可以阅读、学习；如需二次开发、修改或分发，**请注明原作者 ChatCanvas / kriswyl，并附上本仓库链接**。未经授权不得用于商业售卖。
 
-当前源码版本为 `2.4.0`。Windows x64 安装包和 macOS Apple Silicon DMG 可从发布页下载。 [GitHub Releases](https://github.com/kriswyl/all_image_make/releases) · [Gitee 镜像](https://gitee.com/cqgsdx_0/chatcanvas-releases/releases)
+当前源码版本为 `2.4.9`。Windows x64 安装包和 macOS Apple Silicon DMG 可从发布页下载。 [GitHub Releases](https://github.com/kriswyl/all_image_make/releases) · [Gitee 镜像](https://gitee.com/cqgsdx_0/chatcanvas-releases/releases)
 
 ChatCanvas 是一个集成 **AI 助手、文档处理和无限画布** 的本地桌面客户端。使用自己配置的对话和生成渠道，在同一会话里制作 PPT、编辑表格，或生成图片、视频、音乐和配音。任务记录和生成文件保存在本机。
 
@@ -250,7 +250,9 @@ VECTORENGINE_API_KEY=replace-me
 
 ## 参数范围
 
-生成页会按适配器显示对应参数，不会维护渠道能力矩阵：
+请先查阅 [共享模型能力与参数审阅表](docs/model-capabilities.md)。它记录当前应用声明的能力，渠道是否实际接受参数仍需单独核实。
+
+**修改模型能力时必须同步文档。** 新增模型、调整模式、默认值、素材限制或参数时，先核对文档顶部的审阅意见，再修改共享规则和预设。运行 `npm run models:docs`，检查生成差异，将代码、测试、文档一起提交。`npm run models:check` 和全量测试都会检查同步情况。只在文档的手写区记录确认意见，生成区由代码维护。新增适配器时还要确保它进入预设或文档的补充样例。
 
 - **OpenAI Images**：常用尺寸与自定义宽高、质量、背景、输出格式、数量、内容审核、风格、响应格式、流式输出
 - **Gemini Content**：Gemini 生图提供 14 种宽高比；常规型号输出 1K/2K/4K，Nano Banana 3 / 3-c 另支持 8K、透明背景、联网搜索、图层拆分及分层 SVG。候选数量、温度、Top P、Top K、最大输出 Token、响应模态、Seed 等参数依型号显示。
@@ -280,3 +282,7 @@ npm run build
 - 视频渠道的真实联调覆盖有限，详见 [`VIDEO_HANDOFF.md`](VIDEO_HANDOFF.md)
 
 助手架构与验收记录见 [统一 Agent 开发文档](docs/unified-agent-development.md) 和 [验收记录](docs/unified-agent-acceptance-2026-11-05.md)。
+
+### 诊断记录保留期限
+
+默认保留历史诊断。可在启动服务前设置环境变量 `DIAGNOSTIC_RETENTION_DAYS`（1–3650 的整数天数），仅清理超过该期限且任务已结束的诊断。服务启动时和每 6 小时最多清理 1000 条，不删除任务或素材。

@@ -1,3 +1,4 @@
+import { Inspiration } from "./CreationHome";
 /**
  * 输入框。
  *
@@ -61,6 +62,7 @@ function imageFileKey(file: File): string {
 
 export function Composer({
   conversationId,
+  home, enqueue, waiting, canSteer,
   running,
   uploading,
   disabled,
@@ -84,6 +86,10 @@ export function Composer({
   onSetCanvasLast,
 }: {
   conversationId: string;
+  home?: boolean;
+  enqueue?: (text: string) => void;
+  waiting?: boolean;
+  canSteer?: boolean;
   running: boolean;
   /** 图正在上传：按钮转圈，这期间不许再放进来 */
   uploading?: boolean;
@@ -124,7 +130,7 @@ export function Composer({
   const areaRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   // 一轮正在跑的时候不让传：画布会在中途被换掉，大脑看到的和用户以为的对不上
-  const blocked = running || Boolean(disabled) || Boolean(uploading) || readingMedia;
+  const blocked = waiting || running || Boolean(disabled) || Boolean(uploading) || readingMedia;
   const hasMedia = pending.some(item => item.kind === "audio" || item.kind === "video");
   const selectedImageCount = canvasItems.filter(({ asset }) => asset.mimeType.startsWith("image/")).length;
   const selectedMediaCount = canvasItems.length - selectedImageCount;
@@ -293,8 +299,33 @@ export function Composer({
     areaRef.current?.focus();
   }
 
+  const canQueue = Boolean(enqueue && (running || waiting) && !pending.length && !canvasItems.length && !disabled && !uploading && !readingMedia);
+  function insert(value: string) {
+    setText(current => (current ? current + "\n" : "") + value);
+    areaRef.current?.focus();
+  }
+  const [steering, setSteering] = useState(false);
+  async function supplement() {
+    const instruction = text.trim();
+    if (!instruction || !canQueue || steering) return;
+    setSteering(true);
+    try {
+      await api.supplement(conversationId, instruction);
+      setText(current => current.trim() === instruction ? "" : current);
+      setReject(null);
+    } catch (error) { setReject(error instanceof Error ? error.message : "未能补充指令，请加入队列"); }
+    finally { setSteering(false); }
+  }
   function submit() {
+    if (steering) return;
     const value = text.trim();
+    if (canQueue && value) {
+      enqueue?.(value);
+      setText("");
+      setReject(null);
+      if (areaRef.current) areaRef.current.style.height = "auto";
+      return;
+    }
     if ((!value && !hasMedia) || blocked) return;
     if (plainAttachments && selectedImageCount + pending.filter((item) => item.kind === "image").length > maxImageAttachments) {
       setReject(`一次最多 ${maxImageAttachments} 张图片`);
@@ -424,9 +455,14 @@ export function Composer({
           />
 
           {leftSlot}
+          {home && workspaceSkills.length > 0 && <button type="button" className="chat-control" onClick={() => { insert("$"); setHideSkills(false); }}>技能</button>}
 
           <div className="composer-bar-right">
             {rightSlot}
+            {canQueue && text.trim() && <>
+              {canSteer && <button type="button" className="chat-control" disabled={steering} onClick={() => void supplement()} title="在下一次推理前补充，不修改已提交的任务">补充指令</button>}
+              {running && <button type="button" className="chat-control" onClick={submit}>排队</button>}
+            </>}
             {running ? (
               <button type="button" className="secondary-button composer-stop" onClick={onInterrupt} title="停下当前这一轮">
                 <Square size={13} />停止
@@ -436,9 +472,9 @@ export function Composer({
                 type="button"
                 className="composer-send"
                 onClick={submit}
-                disabled={(!text.trim() && !hasMedia) || blocked}
-                title="发送（回车）"
-                aria-label="发送"
+                disabled={(!text.trim() && !hasMedia) || (blocked && !canQueue)}
+                title={canQueue ? "排队发送" : "发送（回车）"}
+                aria-label={canQueue ? "排队发送" : "发送"}
               >
                 <ArrowUp size={16} />
               </button>
@@ -449,7 +485,7 @@ export function Composer({
 
       <div className="composer-hint">
         <CornerDownLeft size={11} />
-        <span>回车发送 · Shift + 回车换行</span>
+        <span>{canQueue ? "回车排队" : "回车发送"} · Shift + 回车换行</span>
         {/* 三种来源要说清各自会发生什么：本地图/文档是「发送时上传」，拖进来的产物是「引用它」 */}
         {pending.some((item) => item.file && item.kind === "image") ? (
           <span className="composer-hint-pending">{pending.filter((item) => item.file && item.kind === "image").length} 张本地图将在发送时上传</span>
@@ -469,6 +505,7 @@ export function Composer({
               : readingMedia ? <span className="composer-hint-run" role="status">正在读取附件…</span> : null}
         </div>
       </div>
+      {home && <Inspiration insert={insert} />}
       {reject ? <div className="composer-reject" role="alert">{reject}</div> : null}
     </div>
   );

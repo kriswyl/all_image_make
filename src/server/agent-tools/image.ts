@@ -1,10 +1,11 @@
+import { imageOptions } from "../../shared/creative-options.js";
 import { chatBananaOptions, splitResultNotice } from "./banana-image.js";
 import { assetRef, type Conversation, type EditImageArgs, type GenerateImageArgs } from "../../shared/agent-types.js";
 import { midjourneyUsableButtons } from "../../shared/midjourney.js";
 import type { GenerationInput } from "../../shared/types.js";
 import { imageReferenceCountError, MAX_IMAGE_GENERATION_REFERENCES } from "../../shared/image-reference-limits.js";
 import { normalizeAgentImageDimensions } from "../../shared/image-sizes.js";
-import { SEEDREAM_ADAPTER, seedreamOptionsError, supportsSeedreamOptions } from "../../shared/seedream.js";
+import { SEEDREAM_ADAPTER, seedreamOptionsError } from "../../shared/seedream.js";
 import { describeAliasChoice, resolveAlias } from "../capabilities.js";
 import type { AppDatabase, AssetRow } from "../db.js";
 import { auditParameters, isParameterRejection, planParameterSalvage } from "../diagnose.js";
@@ -101,7 +102,7 @@ export async function generateImage(
   const { options: bananaOptions, error: bananaError } = chatBananaOptions(channel.adapterType, resolution.model, args, references.length,
     () => ctx.verbatimPrompt ?? ctx.db.lastUserText?.(ctx.conversation.id));
   if (bananaError) return failResult(bananaError, "INVALID_ARGS");
-  const seedreamOptions = supportsSeedreamOptions(channel.adapterType, resolution.model)
+  const seedreamOptions = imageOptions(channel.adapterType, resolution.model).seedream
     ? { outputFormat: args.outputFormat === "png" || args.outputFormat === "jpeg" ? args.outputFormat : undefined, ...args.seedreamOptions }
     : undefined;
   const seedreamError = seedreamOptionsError(resolution.model, seedreamOptions, references.length);

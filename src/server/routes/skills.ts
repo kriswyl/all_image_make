@@ -1,9 +1,11 @@
+import { generationSchema } from "../../shared/generation-schema.js";
+import { GEMINI_IMAGE_RATIOS } from "../../shared/gemini-image.js";
 import { BRAND } from "../../shared/brand.generated.js";
 import { createHash, randomUUID } from "node:crypto";
 import type { Express } from "express";
 import { z } from "zod";
 import { compareSkillSampleNames, MAX_SKILL_SAMPLES, SAMPLE_FIELDS, SAMPLE_IMAGE_SKILL, savedImageSkillMarkdown, type ImageSkillRun, type SampleField } from "../../shared/skills.js";
-import { CHANNEL_FIELD_SUPPORT } from "../../shared/channel-fields.js";
+import { imageOptions } from "../../shared/creative-options.js";
 import { imageReferenceLimit } from "../../shared/image-reference-limits.js";
 import { normalizeAgentImageDimensions } from "../../shared/image-sizes.js";
 import { isImageAdapter } from "../../shared/kinds.js";
@@ -26,7 +28,12 @@ const analysisSchema = z.object({ composition: dimension, colors: dimension, lig
 const samplesSchema = z.array(z.object({ assetId: z.uuid(), name: z.string().trim().min(1).max(150) }).strict()).max(MAX_SKILL_SAMPLES);
 const sizeSchema = z.string().regex(/^[1-9]\d{0,4}x[1-9]\d{0,4}$/);
 const ratioSchema = z.string().regex(/^[1-9]\d{0,2}:[1-9]\d{0,2}$/);
-const targetSchema = z.object({ channelId: z.uuid(), model: z.string().trim().min(1).max(200), size: sizeSchema.optional(), aspectRatio: ratioSchema.optional() }).strict();
+const targetSchema = generationSchema.pick({ channelId: true, model: true, quality: true, imageSize: true, watermark: true })
+  .extend({ size: sizeSchema.optional(), aspectRatio: ratioSchema.optional(), complexity: generationSchema.shape.complexity.unwrap().unwrap().optional() }).strict();
+
+function publicTarget({ channelVersion: _, ...settings }: StoredImageSkillRun["target"]) {
+  return targetSchema.parse(settings);
+}
 const inputSchema = z.object({
   ...targetSchema.shape,
   subjectId: z.uuid(),
@@ -96,8 +103,7 @@ export function registerSkillRoutes(app: Express, db: AppDatabase, runner: TaskR
 
   function view(run: StoredImageSkillRun): ImageSkillRun {
     const { id, skillId, subjectId, requirements, confirmed } = run;
-    const { channelId, model, size, aspectRatio } = run.target;
-    return { id, skillId, subjectId, requirements, confirmed, target: { channelId, model, size, aspectRatio },
+    return { id, skillId, subjectId, requirements, confirmed, target: publicTarget(run.target),
       reusableRules: run.reusableRules, savedSkillId: run.savedSkillId,
       submitting: submitting.has(run.id),
       items: run.items.map(({ sample, name, analysis, fields: selected, operationId, taskId, error }) => {
@@ -116,13 +122,21 @@ export function registerSkillRoutes(app: Express, db: AppDatabase, runner: TaskR
     }
     resolveChannelKey(channel, keys);
     let dims;
-    try { dims = normalizeAgentImageDimensions(channel.adapterType, input.model, { size: input.size, aspectRatio: input.aspectRatio }); }
+    try { dims = normalizeAgentImageDimensions(channel.adapterType, input.model, { size: input.size, aspectRatio: input.aspectRatio, imageSize: input.imageSize }); }
     catch (error) { throw new AppError("INVALID_IMAGE_SIZE", error instanceof Error ? error.message : "尺寸无效", 400); }
-    const support = CHANNEL_FIELD_SUPPORT[channel.adapterType];
+    const options = imageOptions(channel.adapterType, input.model);
+    const support = options.fields;
+    if ((input.quality !== undefined && (!support.quality || !options.qualities.some(q => q === input.quality)))
+      || (input.complexity && !options.complexity)
+      || (input.watermark !== undefined && !support.watermark)
+      || (dims.imageSize !== undefined && (!support.imageSize || !options.imageSizes.some(size => size === dims.imageSize)))
+      || (channel.adapterType === "gemini-content" && dims.aspectRatio && !GEMINI_IMAGE_RATIOS.some(r => r === dims.aspectRatio))) {
+      throw new AppError("SKILL_MODEL_PARAMETERS", "当前模型不支持已保存的生成参数，请调整后再确认", 400);
+    }
     if ((dims.size && !support?.size) || (dims.aspectRatio && !support?.aspectRatio)) {
       throw new AppError("INVALID_IMAGE_SIZE", "当前模型不支持此尺寸设置，请换模型或调整尺寸", 400);
     }
-    return { channelId: channel.id, model: input.model, channelVersion: channel.updatedAt, ...dims };
+    return { channelId: channel.id, model: input.model, channelVersion: channel.updatedAt, quality: input.quality, complexity: input.complexity, watermark: input.watermark, ...dims };
   }
 
   async function callSkillBrain(id: string, config: ReturnType<typeof vision>, messages: BrainMessage[], maxTokens?: number, signal?: AbortSignal) {
@@ -185,6 +199,7 @@ export function registerSkillRoutes(app: Express, db: AppDatabase, runner: TaskR
     if (!channel?.enabled || channel.updatedAt !== run.target.channelVersion) {
       throw new AppError("CONFIRMATION_STALE", "生图渠道配置已改变，请重新分析并确认", 409);
     }
+    target(run.target);
     return channel;
   }
 
@@ -230,8 +245,7 @@ export function registerSkillRoutes(app: Express, db: AppDatabase, runner: TaskR
         conversation(run.conversationId);
         approvedChannel(run);
         const task = await runner.create({
-          channelId: channel.id, model: run.target.model, size: run.target.size,
-          aspectRatio: run.target.aspectRatio, prompt, count: 1, timeoutMs: IMAGE_TASK_TIMEOUT_MS,
+          ...publicTarget(run.target), prompt, count: 1, timeoutMs: IMAGE_TASK_TIMEOUT_MS,
         }, [baseImage, prepared], undefined, "conversation", run.conversationId, item.operationId);
         item.taskId = task.id;
         item.error = null;
@@ -286,7 +300,7 @@ export function registerSkillRoutes(app: Express, db: AppDatabase, runner: TaskR
       folderName: input.folder?.name ?? previous?.folderName,
       subjectId: input.subjectId ?? previous?.subjectId,
       savedSkillId: profile?.id,
-      target: input.target ?? previous?.target,
+      target: input.target ?? previous?.target ?? profile?.target,
       turns: previous?.turns ?? [],
     };
     const ids = chat.samples.map((sample) => sample.assetId);
@@ -325,7 +339,7 @@ export function registerSkillRoutes(app: Express, db: AppDatabase, runner: TaskR
       let reply = decision.reply;
       if (decision.status === "ready" && chat.subjectId && chat.target) {
         try {
-          const generationTarget = target({ ...chat.target, size: decision.size, aspectRatio: decision.aspectRatio });
+          const generationTarget = target({ ...chat.target, ...(decision.size || decision.aspectRatio ? { size: decision.size, aspectRatio: decision.aspectRatio } : {}) });
           run = {
             id: randomUUID(), conversationId: id, skillId: skill.id, version: skill.version, subjectId: chat.subjectId,
             sourceConversationId: id, target: generationTarget, requirements: decision.requirements,
@@ -368,6 +382,7 @@ export function registerSkillRoutes(app: Express, db: AppDatabase, runner: TaskR
       description: `${input.name}，按文件夹内的样片逐张分析并批量改图。`,
       rules: input.rules, fields: fields.filter((field) => run.items.some((item) => item.fields.includes(field))),
       size: run.target.size, aspectRatio: run.target.aspectRatio,
+      target: publicTarget(run.target),
     };
     db.skills.publishSkill(run, profile);
     res.status(201).json(ok(profile));

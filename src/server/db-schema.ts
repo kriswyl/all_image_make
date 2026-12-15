@@ -78,6 +78,7 @@ export function initializeSchema(db: DatabaseSync, defaultAssetsDir: string): vo
         trace_json TEXT,
         created_at TEXT NOT NULL
       );
+      CREATE INDEX IF NOT EXISTS diagnostics_task_time_idx ON diagnostics(task_id, created_at);
       CREATE TABLE IF NOT EXISTS settings (
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL
@@ -408,6 +409,7 @@ export function initializeSchema(db: DatabaseSync, defaultAssetsDir: string): vo
         version         INTEGER NOT NULL DEFAULT 1,
         created_at      TEXT NOT NULL
       );
+      CREATE INDEX IF NOT EXISTS messages_pending_idx ON messages(conversation_id) WHERE status = 'pending';
       CREATE INDEX IF NOT EXISTS messages_conv_idx ON messages(conversation_id, seq);
       CREATE INDEX IF NOT EXISTS messages_task_idx ON messages(task_id);
       CREATE TABLE IF NOT EXISTS workspace_image_reviews (
