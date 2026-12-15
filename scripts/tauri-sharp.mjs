@@ -82,7 +82,10 @@ export function smokeSharp(server, sidecar, { platform, arch }) {
     !/^(NODE_|DYLD_|LD_PRELOAD|LD_LIBRARY_PATH)/i.test(key)));
   const result = spawnSync(path.resolve(sidecar), ["--no-global-search-paths", "--input-type=commonjs", "-e",
     `(${convert.toString()})(...process.argv.slice(1)).catch(error => { console.error(error); process.exitCode = 1; })`,
-    platform, arch], { cwd: server, env, encoding: "utf8", timeout: 30000 });
+    // Rosetta 翻译 x64 二进制 + 冷启动 Sharp 原生模块可能超过 30s（macOS x64 CI 上
+    // 偶发 ETIMEDOUT，arm64/Windows 不受影响）。这是正确性校验而非性能门槛，放宽到
+    // 120s 不影响校验强度，只是不把慢 runner 误判成产物损坏。
+    platform, arch], { cwd: server, env, encoding: "utf8", timeout: 120000 });
   if (result.error) throw result.error;
   if (result.status !== 0 || !result.stdout.includes(`Sharp ${platform}-${arch} PNG -> JPEG OK`)) {
     throw new Error(`Sharp sidecar smoke failed (${platform}-${arch}): ${result.stderr || result.stdout}`);
