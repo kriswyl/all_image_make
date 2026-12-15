@@ -20,7 +20,7 @@ on:
         required: false
         type: string
       mac_only:
-        description: "只补发 Apple Silicon DMG"
+        description: "只补发 macOS DMG（两种架构），跳过 Windows/Gitee"
         required: false
         type: boolean
         default: false
@@ -37,7 +37,7 @@ env:
   RELEASE_TAG: ${{ github.event.inputs.release_tag || github.ref_name }}
 
 jobs:
-  # ── macOS：只出 Apple Silicon 的 dmg，不参与自动更新。
+  # ── macOS：两个架构各出一份 dmg（Intel Mac 装不了 arm64 包），不参与自动更新。
   #
   # 两个原因让它和 Windows 完全解耦：
   #   1. 这版不做自动更新（ad-hoc 签名下替换 .app 会被 Gatekeeper 判成篡改），
@@ -45,7 +45,19 @@ jobs:
   #   2. Gitee 单附件上限 100 MB，而 dmg 通常 90–110 MB，塞不进去，
   #      因此产物只发 GitHub Release，Gitee 那边不参与。
   build-macos:
+    name: build-macos (${{ matrix.arch }})
+    strategy:
+      # 一个架构失败不影响另一个：x64 的 Sharp 冒烟依赖 Rosetta，失败也能拿到 arm64
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            arch: arm64
+          - target: x86_64-apple-darwin
+            arch: x64
     runs-on: macos-latest
+    env:
+      TARGET: ${{ matrix.target }}
     outputs:
       sha: ${{ steps.source.outputs.sha }}
     steps:
@@ -64,28 +76,40 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-darwin
+          targets: ${{ matrix.target }}
 
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
-          key: ${{ env.BRAND }}-macos
+          # 两个架构的编译产物不能共用一个缓存目录，否则会互相覆盖
+          key: ${{ env.BRAND }}-macos-${{ matrix.target }}
 
       - name: Install dependencies
         run: npm ci --include=optional
 
+      # 交叉编译 Intel 包时 prepare-tauri 会对目标 sidecar 做 Sharp 冒烟测试，
+      # 该测试在 x64 上需要 Rosetta 翻译。
+      - name: Ensure Rosetta for Intel Sharp smoke test
+        if: matrix.arch == 'x64'
+        run: |
+          if ! arch -x86_64 /usr/bin/true; then
+            sudo softwareupdate --install-rosetta --agree-to-license
+            arch -x86_64 /usr/bin/true
+          fi
+
       # APPLE_SIGNING_IDENTITY="-"：没有 Apple 开发者证书时做 ad-hoc 签名，
-      # 否则 Apple Silicon 上未签名的 .app 会被系统直接判定为已损坏。
-      - name: Build dmg (arm64)
+      # 否则未签名的 .app 会被系统直接判定为已损坏。
+      # --target 让 prepare-tauri.mjs 按目标架构准备 node sidecar。
+      - name: Build dmg (${{ matrix.arch }})
         env:
           CHATCANVAS_BRAND: ${{ env.BRAND }}
           APPLE_SIGNING_IDENTITY: "-"
-        run: node scripts/brand.mjs tauri build --target aarch64-apple-darwin --bundles dmg --config '{"bundle":{"createUpdaterArtifacts":false}}'
+        run: node scripts/brand.mjs tauri build --target "$TARGET" --bundles dmg --config '{"bundle":{"createUpdaterArtifacts":false}}'
 
       - uses: actions/upload-artifact@v4
         with:
-          name: macos-hangtianai
-          path: src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
+          name: macos-${{ env.BRAND }}-${{ matrix.arch }}
+          path: src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg
           if-no-files-found: error
 
   build-windows:
@@ -210,10 +234,13 @@ jobs:
             fi
           fi
 
+      # 两个架构是两个 artifact，用 pattern 一起拉下来合并到同一目录，
+      # 否则这里只会拿到最后上传的那一个。
       - uses: actions/download-artifact@v4
         with:
-          name: macos-hangtianai
+          pattern: macos-${{ env.BRAND }}-*
           path: dist/macos
+          merge-multiple: true
 
       - uses: softprops/action-gh-release@v2
         with:
@@ -223,9 +250,12 @@ jobs:
           # 不能抢主版的 Latest：否则用户打开仓库首页，置顶的是只含 Mac 包的归档
           make_latest: false
           body: |
-            航天AI macOS 安装包（Apple Silicon / arm64）。
+            航天AI macOS 安装包，提供两种架构：
 
-            这一版不参与自动更新，请从本页手动下载 DMG。Intel 芯片的 Mac 暂不提供。
+            - `aarch64.dmg`：Apple Silicon（M 系列芯片）
+            - `x64.dmg`：Intel 芯片
+
+            这一版不参与自动更新，请从本页手动下载对应架构的 DMG。
 
             Windows 版在 Gitee 发布页：https://gitee.com/cqgsdx_0/hangtianai-releases/releases
           files: dist/macos/*.dmg

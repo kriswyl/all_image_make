@@ -106,7 +106,7 @@ https://github.com/kriswyl/all_image_make/releases/download/updater/latest.json
 
 ```powershell
 # 先按上面的清单写好 CHANGELOG.md 的本版本段落
-npm run version:set -- 2.4.8
+npm run version:set -- 2.4.9
 npm test
 git add -A
 git commit -m "Release 2.4.0: ..."
