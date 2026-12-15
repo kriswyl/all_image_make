@@ -263,7 +263,10 @@ jobs:
 
   publish-gitee:
     needs: build-windows
-    if: github.event.inputs.mac_only != 'true' && (startsWith(github.ref, 'refs/tags/') || github.event.inputs.release_tag != '')
+    # Gitee 令牌失效期间可在仓库 Variables 里设 SKIP_GITEE=true 跳过这一步，
+    # GitHub 侧的 Windows / macOS 产物照常发布；令牌更新后改回 false 用
+    # workflow_dispatch 填 release_tag 单独补发即可。
+    if: vars.SKIP_GITEE != 'true' && github.event.inputs.mac_only != 'true' && (startsWith(github.ref, 'refs/tags/') || github.event.inputs.release_tag != '')
     runs-on: ubuntu-latest
     # Gitee 令牌和签名私钥放在同一处，读法保持一致
     environment: image_key
