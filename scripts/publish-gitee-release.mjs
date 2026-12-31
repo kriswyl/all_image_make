@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { spawnSync } from "node:child_process";
 import { createHash, createPublicKey, verify } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -156,8 +157,38 @@ async function attach(release, file) {
     );
   }
 
-  await uploadAsset(release, name, local);
+  if (process.env.GITEE_UPLOAD_TRANSPORT === "curl" && name.endsWith(".exe")) {
+    uploadInstaller(release, file);
+  } else {
+    await uploadAsset(release, name, local);
+  }
   release.assets = [...(release.assets ?? []), { name }];
+}
+
+// CI 大文件使用独立连接，输出传输统计，无进展时尽早退出。令牌只经 stdin 传入。
+function uploadInstaller(release, file) {
+  const name = path.basename(file);
+  const token = process.env.GITEE_TOKEN;
+  if (!token || /[\r\n]/.test(token) || !/^[\w.-]+\.exe$/.test(name) || !Number.isSafeInteger(release.id)) {
+    throw new Error("上传配置或安装包名称无效");
+  }
+  console.log(`正在上传 ${name} (${fs.statSync(file).size} bytes)`);
+  const result = spawnSync("curl", [
+    "-q", "--http1.1", "--ipv4", "--fail", "--connect-timeout", "30",
+    "--max-time", "1800", "--speed-limit", "2048", "--speed-time", "120",
+    "--header", "@-", "--form", `file=@${name};type=application/octet-stream`,
+    "--output", process.platform === "win32" ? "NUL" : "/dev/null",
+    "--write-out", "HTTP %{http_code} uploaded=%{size_upload} bytes speed=%{speed_upload} B/s time=%{time_total}s\\n",
+    `${apiBase}/releases/${release.id}/attach_files`,
+  ], {
+    cwd: path.dirname(path.resolve(file)), input: `Authorization: Bearer ${token}\n`,
+    env: { ...process.env, GITEE_TOKEN: undefined }, stdio: ["pipe", "pipe", "inherit"], encoding: "utf8",
+  });
+  console.log(result.stdout?.trim());
+  if (result.error) throw result.error;
+  if (result.status !== 0 || !/^HTTP 2\d\d /.test(result.stdout)) {
+    throw new Error(`安装包上传失败，curl 退出码 ${result.status}`);
+  }
 }
 
 async function uploadAsset(release, name, bytes) {

@@ -1,5 +1,7 @@
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import fs from "node:fs";
+import childProcess from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -74,6 +76,26 @@ it("大附件使用独立 dispatcher 和 30 分钟总时限", async () => {
     });
   } finally {
     deadline.mockRestore();
+  }
+});
+
+it("CI 安装包只通过标准输入传令牌，传输失败不记为已上传", async () => {
+  vi.stubEnv("GITEE_UPLOAD_TRANSPORT", "curl");
+  const run = vi.spyOn(childProcess, "spawnSync").mockReturnValue({
+    status: 28, stdout: "HTTP 000 uploaded=123", stderr: "", pid: 1, output: [], signal: null,
+  });
+  syncBuiltinESMExports();
+  try {
+    const release: Release = { id: 10, assets: [] };
+    await expect(attach(release, writeTemp("setup.exe", Buffer.from("test")))).rejects.toThrow("curl");
+    expect(release.assets).toEqual([]);
+    const [, args, opts] = run.mock.calls[0];
+    expect(JSON.stringify(args)).not.toContain("test-token");
+    expect(opts?.input).toContain("Bearer test-token");
+    expect(opts?.env?.GITEE_TOKEN).toBeUndefined();
+  } finally {
+    run.mockRestore();
+    syncBuiltinESMExports();
   }
 });
 

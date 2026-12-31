@@ -343,6 +343,7 @@ jobs:
       - name: Publish to Gitee
         shell: bash
         env:
+          GITEE_UPLOAD_TRANSPORT: curl
           GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
           CHATCANVAS_BRAND: ${{ env.BRAND }}
         run: |
