@@ -57,6 +57,17 @@ export class ConversationRepository {
     return rows.map(row => this.conversationFromRow(row));
   }
 
+  summaries() {
+    // Preserve the legacy 0/1/2 (two or more) indicator without decoding tool payloads.
+    const rows = this.db.prepare(`SELECT c.*,
+      (SELECT count(*) FROM messages m WHERE m.conversation_id = c.id AND m.task_id IS NOT NULL) AS recent_tasks,
+      (SELECT substr(m.content, 1, 120) FROM messages m WHERE m.conversation_id = c.id ORDER BY m.seq DESC LIMIT 1) AS preview,
+      (SELECT count(*) FROM (SELECT 1 FROM messages m WHERE m.conversation_id = c.id LIMIT 2)) AS recent_count
+      FROM conversations c WHERE c.kind = 'chat' AND c.deleted_at IS NULL ORDER BY c.updated_at DESC`).all() as DbRow[];
+    return rows.map(row => ({ ...this.conversationFromRow(row), lastMessage: String(row.preview ?? "").slice(0, 120),
+      messageCount: Number(row.recent_count) }));
+  }
+
   listConversations(): Conversation[] {
     // 无限画布的 Agent 线程也是 conversation，但它是板的一部分，不能混进对话侧栏
     const rows = this.db.prepare("SELECT * FROM conversations WHERE kind = 'chat' AND deleted_at IS NULL ORDER BY updated_at DESC").all() as DbRow[];
@@ -257,7 +268,7 @@ export class ConversationRepository {
       boardMaxRounds: row.board_max_rounds == null ? 10 : Number(row.board_max_rounds),
       boardAutoContinueLimit: row.board_auto_continue_limit == null ? 3 : Number(row.board_auto_continue_limit),
       autoContinueCount: Number(row.auto_continue_count),
-      taskCount: this.countConversationTasks(String(row.id)),
+      taskCount: row.recent_tasks == null ? this.countConversationTasks(String(row.id)) : Number(row.recent_tasks),
       createdAt: String(row.created_at), updatedAt: String(row.updated_at),
     };
   }

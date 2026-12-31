@@ -1,3 +1,4 @@
+import { MODEL_SELECTION_ERROR } from "./capabilities.js";
 import {
   GENERATION_TOOLS, type AgentPlan, type ConfirmPreview, type Conversation, type PlannedCall,
 } from "../shared/agent-types.js";
@@ -11,7 +12,7 @@ import type { ToolContext } from "./agent-tools/shared.js";
 import { resolveVideoSelection, type VideoSelection } from "./agent-tools/video.js";
 import { previewBoardOps } from "./board-agent.js";
 import { inspectBoardGeneration } from "./board-assistant.js";
-import { buildCapabilityAliases, resolveAlias } from "./capabilities.js";
+import { buildCapabilityAliases, resolveChatModel } from "./capabilities.js";
 import type { AppDatabase } from "./db.js";
 
 type ReadDefaultAliases = () => ToolContext["defaultAliases"];
@@ -171,15 +172,13 @@ function resolveVideoForCall(
   defaultAliases: ReadDefaultAliases,
 ): { selection?: VideoSelection; error?: string; alias?: string } {
   const aliases = buildCapabilityAliases(db.listChannels());
-  const resolution = resolveAlias(aliases, asString(args.modelHint), "video", defaultAliases().video);
+  const resolution = resolveChatModel(aliases, asString(args.modelHint), "video", defaultAliases().video, db.lastUserText?.(conversation.id));
+  if (!resolution && (args.modelHint || defaultAliases().video)) return { error: MODEL_SELECTION_ERROR };
   if (!resolution) return { error: "还没有可用的视频渠道，请先到「渠道配置」添加" };
   const channel = db.getChannel(resolution.channelId);
   if (!channel) return { error: "解析到的视频渠道不存在" };
   const parsed = generateVideoSchema.safeParse(args);
   if (!parsed.success) return { error: "视频参数无效，请检查参考素材" };
-  if ((parsed.data.videoRefs?.length || parsed.data.audioRefs?.length) && parsed.data.modelHint && resolution.usedFallback) {
-    return { error: "没有找到指定的视频模型，请确认要用哪个渠道和模型" };
-  }
   return { ...resolveVideoSelection(
     db, conversation, parsed.data, channel.adapterType, turnAttachmentIds,
     resolution.model, Boolean(channel.uploadEndpoint?.trim()),

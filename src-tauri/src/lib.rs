@@ -193,6 +193,7 @@ fn start_backend(app: &tauri::AppHandle) -> Result<Arc<StartupTrace>, String> {
     .sidecar("node")
     .map_err(|error| format!("未找到打包的 node 可执行文件：{error}"))?
     .args([script_arg])
+    .env("CHATCANVAS_MCP_ADMIN", app.state::<McpAdmin>().0.clone())
     .env("PORT", BACKEND_PORT.to_string())
     .env("DATA_DIR", data_arg)
     // 让后端看守桌面端进程，桌面端被强杀时后端跟着退出，不留占着端口的孤儿
@@ -372,6 +373,42 @@ fn report_startup_failure(app: &tauri::AppHandle, error: String) {
   });
 }
 
+struct McpAdmin(String);
+
+#[tauri::command]
+fn mcp_admin(window: tauri::WebviewWindow, state: tauri::State<'_, McpAdmin>) -> Result<String, String> {
+  if window.label() != "main" {
+    return Err("仅主窗口可管理本地 MCP".into());
+  }
+  if state.0.is_empty() {
+    return Err("请通过 npm run tauri:dev 重新启动桌面开发版".into());
+  }
+  Ok(state.0.clone())
+}
+
+fn install_mcp_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
+  use tauri::menu::{Menu, MenuItem};
+  use tauri::tray::TrayIconBuilder;
+  if app.tray_by_id("mcp").is_some() { return Ok(()); }
+  let show = MenuItem::with_id(app, "mcp-show", "显示主窗口", true, None::<&str>)?;
+  let quit = MenuItem::with_id(app, "mcp-quit", "退出并停止本地服务", true, None::<&str>)?;
+  let menu = Menu::with_items(app, &[&show, &quit])?;
+  let mut tray = TrayIconBuilder::with_id("mcp").menu(&menu)
+    .tooltip(app.config().product_name.as_deref().unwrap_or("MCP"))
+    .on_menu_event(|app, event| match event.id.as_ref() {
+      "mcp-show" => if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+      },
+      "mcp-quit" => app.exit(0),
+      _ => {}
+    });
+  if let Some(icon) = app.default_window_icon() { tray = tray.icon(icon.clone()); }
+  tray.build(app)?;
+  Ok(())
+}
+
 pub fn run_app() {
   tauri::Builder::default()
     .plugin(tauri_plugin_single_instance::init(|app, _, _| {
@@ -392,9 +429,24 @@ pub fn run_app() {
     .plugin(tauri_plugin_updater::Builder::new().build())
     .plugin(tauri_plugin_process::init())
     .invoke_handler(tauri::generate_handler![
+      mcp_admin,
       prepare_for_update,
       is_portable_build
     ])
+    .manage(McpAdmin(if cfg!(debug_assertions) {
+      std::env::var("CHATCANVAS_MCP_ADMIN").unwrap_or_default()
+    } else {
+      uuid::Uuid::new_v4().to_string()
+    }))
+    .on_window_event(|window, event| {
+      if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+        if window.label() == "main" && !cfg!(debug_assertions)
+          && window.app_handle().path().app_data_dir().is_ok_and(|dir| dir.join("data/mcp-background").is_file())
+          && install_mcp_tray(window.app_handle()).is_ok() && window.hide().is_ok() {
+          api.prevent_close();
+        }
+      }
+    })
     .manage(BackendState::default())
     .setup(|app| {
       if !cfg!(debug_assertions) {

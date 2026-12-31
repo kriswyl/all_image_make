@@ -83,7 +83,7 @@ export function registerSkillRoutes(app: Express, db: AppDatabase, runner: TaskR
       if (!asset?.mimeType.startsWith("image/") || !task) continue;
       if ((task.origin === "upload" && task.ownerConversationId === id)
         || (assetId === publicSubjectId && (task.libraryScope === "public"
-          || (task.libraryScope === "legacy" && db.listLibraryTaskViews().some(({ id }) => id === task.id))))) images.set(assetId, asset);
+          || (task.libraryScope === "legacy" && db.isLibraryTask(task.id))))) images.set(assetId, asset);
     }
     return images;
   }

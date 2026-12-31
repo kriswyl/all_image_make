@@ -4,7 +4,7 @@
 >
 > 本项目源码公开，但**未采用任何开源许可证**（All rights reserved）。你可以阅读、学习；如需二次开发、修改或分发，**请注明原作者 ChatCanvas / kriswyl，并附上本仓库链接**。未经授权不得用于商业售卖。
 
-当前源码版本为 `2.4.9`。Windows x64 安装包和 macOS Apple Silicon DMG 可从发布页下载。 [GitHub Releases](https://github.com/kriswyl/all_image_make/releases) · [Gitee 镜像](https://gitee.com/cqgsdx_0/chatcanvas-releases/releases)
+当前源码版本为 `2.5.0`。Windows x64 安装包和 macOS Apple Silicon DMG 可从发布页下载。 [GitHub Releases](https://github.com/kriswyl/all_image_make/releases) · [Gitee 镜像](https://gitee.com/cqgsdx_0/chatcanvas-releases/releases)
 
 ChatCanvas 是一个集成 **AI 助手、文档处理和无限画布** 的本地桌面客户端。使用自己配置的对话和生成渠道，在同一会话里制作 PPT、编辑表格，或生成图片、视频、音乐和配音。任务记录和生成文件保存在本机。
 
@@ -106,6 +106,10 @@ ChatCanvas 是一个集成 **AI 助手、文档处理和无限画布** 的本地
 - 分镜审阅依次确认镜头、准备角色 / 场景 / 道具资产、合成提示词。资产可生成或上传，镜头可按需导入画布。
 - 节点连线可指定首帧、尾帧、参考图和续写关系。可选中节点生成素材，或截取已生成视频的尾帧续写下一镜。
 - 支持粗剪预览和导出剪映草稿。
+
+### 本地 MCP
+
+桌面版在「模型设置 → 本地 MCP」中开启，按需授权其他本机 Agent 使用图片、视频、音乐和语音生成、任务查询与素材交换。默认关闭。详见[连接配置及使用示例](docs/local-mcp.md)。
 
 ### 通用
 

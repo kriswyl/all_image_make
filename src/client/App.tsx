@@ -1,3 +1,4 @@
+import { monitorService } from "./hooks/monitorService";
 import { BRAND } from "../shared/brand.generated";
 import { lazy, useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -21,7 +22,7 @@ import { PromptPolishButton } from "./PromptPolishButton";
 import { useFileDrop } from "./useFileDrop";
 import { useImagePaste } from "./useImagePaste";
 import { ImmersiveOnboarding } from "./onboarding/ImmersiveOnboarding";
-import { LoadingScreen, StatusBadge, formatTime, optionalNumber, statusLabels, terminalStatuses, usePersistentState } from "./task-ui";
+import { LoadingScreen, StatusBadge, formatTime, optionalNumber, statusLabels, usePersistentState } from "./task-ui";
 import { IMAGE_SIZE_VALUES, MAX_REFERENCE_IMAGE_BYTES, isImageAdapter, isVideoAdapter, taskKind } from "../shared/types";
 import { imageReferenceLimit } from "../shared/image-reference-limits";
 import type { Asset, Channel, ClearScope, Diagnostic, ImageSizeValue, Task, TaskStatus } from "../shared/types";
@@ -29,7 +30,7 @@ import type { SunoSourceSelection } from "../shared/suno";
 import type { InpaintMaskController, ReferenceController, Toast, View } from "./app-shared";
 import { useInpaintMask, useReferenceImages } from "./hooks/useReferenceImages";
 import { useMediaBuckets } from "./hooks/useMediaBuckets";
-import { usePublicTaskEvents, usePolling } from "./hooks/usePolling";
+import { usePublicTaskEvents } from "./hooks/usePolling";
 import { ClearHistoryDialog, HistoryView } from "./views/HistoryView";
 import { SettingsDialog } from "./dialogs/SettingsDialog";
 import { DiagnosticDialog } from "./dialogs/DiagnosticDialog";
@@ -324,9 +325,9 @@ export function App() {
    * 不会重新打开；overlay 自己负责收尾动画。
    */
   useEffect(() => {
-    if (loading) return;
+    if (loading || !serviceReady) return;
     if (!channels.length && !welcomeDismissed) setOnboardingOpen(true);
-  }, [loading, channels.length, welcomeDismissed]);
+  }, [loading, serviceReady, channels.length, welcomeDismissed]);
 
   /** 关闭引导：如果这次是首次启动且最终没配任何渠道，顺手记下「先自己看看」 */
   function closeOnboarding() {
@@ -368,10 +369,9 @@ export function App() {
     : null;
   const inpaint = useInpaintMask(maskSourceUrl);
 
-  useEffect(() => {
-    void api.bootstrap()
-      .then((data) => {
-        setServiceReady(true);
+  useEffect(() => monitorService(
+      api.bootstrap, api.health,
+      (data) => {
         setChannels(data.channels);
         setTasks(data.tasks);
         setAssetsPath(data.service.assetsPath);
@@ -427,17 +427,18 @@ export function App() {
         if (latestSpeech) setActiveSpeechTaskId(latestSpeech.id);
         // 首次启动把手上已有的历史视为已读，避免一打开就顶着未读小红点
         setHistorySeenAt((current) => current || latestActivity(data.tasks));
-      })
-      .catch((error) => showToast("error", error.message))
-      .finally(() => setLoading(false));
-  }, []);
+      },
+      (ready, error) => {
+        setServiceReady(ready);
+        setLoading(false);
+        if (!ready) showToast("error", "本地服务连接失败，正在自动重连。" + (error instanceof Error ? error.message : ""));
+      },
+    ), []);
 
   // 图片、音乐和语音订阅任务事件，切换历史结果也能更新未完成的任务。
   // 视频页是卡片网格，列表里可能同时有好几条在跑；轮询最新一条未完成的，
   // 而不是只盯「当前选中」——刷新页面后没选中任何一条时也能继续推进。
-  const pendingVideoTask = videoTasks.find((task) => !terminalStatuses.includes(task.status)) ?? null;
-  usePublicTaskEvents([...imageTasks, ...musicTasks, ...speechTasks], setTasks);
-  usePolling(pendingVideoTask, setTasks);
+  usePublicTaskEvents(tasks, setTasks);
 
   // 停在生成历史页时随时把新记录标记成已读：用户正看着，不该再算未读
   useEffect(() => {

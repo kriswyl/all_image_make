@@ -233,6 +233,7 @@ export interface StudioMediaCounts {
 
 /** 万相 3.0 全模态参考。编辑、延长仍以单个原视频为输入。 */
 const WAN_REFERENCE = { videos: 5, maxVideoSeconds: 15 } as const;
+import { happyWan, HAPPY_WAN, videoCaps } from "./video-capabilities.js";
 export function referenceMediaLimits(
   adapter: string | undefined,
   model: string,
@@ -242,6 +243,9 @@ export function referenceMediaLimits(
   if (!spec) return { videos: 0, audios: 0 };
   const seedance = adapter === "seedance-video" ? seedanceLimits(model) : null;
   const minimax = adapter === "minimax-video" && spec.acceptsReferenceAudio ? MINIMAX_REFERENCE_LIMITS : null;
+  if (happyWan(adapter, model) && (spec.id === "reference" || spec.id === "prompt")) {
+    return { videos: localVideoUploadConfigured ? HAPPY_WAN.videos : 0, audios: HAPPY_WAN.audios, total: HAPPY_WAN.total, maxVideoSeconds: HAPPY_WAN.maxVideoSeconds };
+  }
   const wan = adapter === "wan-video" && /^wan3\.0(?:[-.]|$)/i.test(model)
     && (spec.id === "reference" || spec.id === "prompt") ? WAN_REFERENCE : null;
   const videos = localVideoUploadConfigured && (spec.acceptsReferenceVideo || spec.needsReferenceVideo)
@@ -256,7 +260,8 @@ export function videoTotalError(limits: ReturnType<typeof referenceMediaLimits>,
   }
 }
 
-export function referenceVideoDurationRange(mode?: string, orientation?: string, adapter?: string) {
+export function referenceVideoDurationRange(mode?: string, orientation?: string, adapter?: string, model?: string) {
+  if (happyWan(adapter, model)) return { min: 2, max: 45 };
   if (adapter === "minimax-video") return { min: MINIMAX_REFERENCE_LIMITS.minClipSeconds, max: MINIMAX_REFERENCE_LIMITS.maxClipSeconds };
   return mode === "motion-control"
     ? { min: 3, max: orientation === "image" ? 10 : 30 }
@@ -381,6 +386,10 @@ export function isVideoAdapterType(adapter: string | undefined): adapter is Vide
 /** 该渠道 + 模型能做的全部模式，含不提供界面入口的（接口仍可用） */
 export function allVideoModes(adapter: string | undefined, model: string): VideoModeSpec[] {
   if (adapter === "gemini-omni-video") return [WAN_MODE_SPECS["text-to-video"], WAN_MODE_SPECS["first-frame"]];
+  if (happyWan(adapter, model)) return WAN_MODE_ORDER.map(id => ({
+    ...WAN_MODE_SPECS[id], ...(id === "reference" && { hint: "最多 50 张图、10 段视频和 10 段音频" }),
+    ...(id === "video-extend" && { hint: "延长原视频，画幅自适应" }),
+  }));
   if (adapter === "wan-video") return [...WAN_MODE_ORDER, ...WAN_API_ONLY_MODES].map((mode) => WAN_MODE_SPECS[mode]);
   if (adapter === "seedance-video") return SEEDANCE_MODE_ORDER.map((mode) => SEEDANCE_MODE_SPECS[mode]);
   if (adapter === "minimax-video") return Object.values(MINIMAX_MODE_SPECS);
@@ -408,7 +417,7 @@ export function videoModesFor(adapter: string | undefined, model: string): Video
   if (adapter === "wan-video") {
     return [
       composePromptSpec(adapter, model), composeFramesSpec(),
-      WAN_MODE_SPECS["video-edit"], WAN_MODE_SPECS["video-extend"],
+      ...allVideoModes(adapter, model).filter(m => m.id === "video-edit" || m.id === "video-extend"),
     ];
   }
   if (adapter === "seedance-video" || adapter === "minimax-video") return [composePromptSpec(adapter, model), composeFramesSpec()];
@@ -475,7 +484,7 @@ export function maxImagesForMode(adapter: string | undefined, model: string, mod
   if (!spec) return 0;
   if (!spec.imageRepeatable) return spec.imageSlots.length;
   if (adapter === "seedance-video") return seedanceLimits(model).maxImages;
-  if (adapter && isVideoAdapterType(adapter)) return VIDEO_CAPABILITIES[adapter].maxReferenceImages;
+  if (adapter && isVideoAdapterType(adapter)) return videoCaps(adapter, model).maxReferenceImages;
   return 0;
 }
 
@@ -526,6 +535,7 @@ export function referenceMediaCombinationError(
 }
 
 export function videoRatioIsAdaptive(adapter: string | undefined, model: string, mode: string | undefined): boolean {
+  if (happyWan(adapter, model) && (mode === "video-edit" || mode === "video-extend")) return true;
   return (mode === "frames" || mode === "first-frame" || mode === "first-last-frame")
     && (adapter === "minimax-video" || (adapter === "seedance-video" && seedanceVersion(model) === "2.5"));
 }

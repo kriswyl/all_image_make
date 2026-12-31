@@ -78,7 +78,7 @@ export class TaskOutputFiles {
       const { bytes, contentType } = await this.fetchAssetBytes(video.url, channel, "视频");
       if (bytes.length > MAX_VIDEO_BYTES) throw new AppError("ASSET_TOO_LARGE", "视频超过 200 MB 限制", 502);
       const mimeType = video.mimeType ?? (contentType.startsWith("video/") ? contentType : undefined)
-        ?? (video.url.toLowerCase().includes(".webm") ? "video/webm" : "video/mp4");
+        ?? (video.url.toLowerCase().includes(".mov") ? "video/quicktime" : video.url.toLowerCase().includes(".webm") ? "video/webm" : "video/mp4");
       const extension = videoExtensionForMime(mimeType);
       const sha256 = crypto.createHash("sha256").update(bytes).digest("hex");
       const id = crypto.randomUUID();

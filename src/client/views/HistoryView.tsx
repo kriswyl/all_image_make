@@ -295,7 +295,7 @@ export function HistoryView({ channels, tasks, references, onRefresh, onDelete, 
                     {task.assets.length > 1 ? <span className="history-thumb-count">{task.assets.length}</span> : null}
                   </button>
                 </td>
-                <td><button className="prompt-cell" title={task.assets.length ? "查看详情" : task.prompt} onClick={() => { if (task.assets.length) { setPreviewIndex(0); setPreview(task); } }}>{task.historySource === "chat" ? "聊天生成 · " : ""}{task.prompt}</button></td>
+                <td><button className="prompt-cell" title={task.assets.length ? "查看详情" : task.prompt} onClick={() => { if (task.assets.length) { setPreviewIndex(0); setPreview(task); } }}>{task.viaMcp ? "MCP · " : task.historySource === "chat" ? "聊天生成 · " : ""}{task.prompt}</button></td>
                 <td>{task.channelName}</td><td>{task.model}</td>
                 <td><StatusBadge status={task.status} /></td><td>{formatTime(task.createdAt)}</td>
                 <td><div className="table-actions">

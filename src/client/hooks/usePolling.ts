@@ -1,3 +1,4 @@
+import { watchTasks } from "./task-feed";
 import { useEffect, useRef } from "react";
 import { api } from "../api";
 import type { Task } from "../../shared/types";
@@ -32,48 +33,27 @@ export function usePolling(task: Task | null, setTasks: React.Dispatch<React.Set
 /** 订阅公共任务事件；重连和新任务加入时补查，断线时低频兜底。 */
 export function usePublicTaskEvents(tasks: Task[], setTasks: React.Dispatch<React.SetStateAction<Task[]>>) {
   const pendingIds = tasks.filter((task) => !terminalStatuses.includes(task.status)).map((task) => task.id).sort().join(",");
-  const pendingRef = useRef(pendingIds);
-  pendingRef.current = pendingIds;
-  const revisions = useRef(new Map<string, number>());
-  const syncRef = useRef<() => void>(() => undefined);
-
+  const subscription = useRef<ReturnType<typeof watchTasks> | null>(null);
   useEffect(() => {
-    let disposed = false;
-    let connected = false;
-    const applyTask = (updated: Task) => {
-      setTasks((current) => {
-        const index = current.findIndex((item) => item.id === updated.id);
-        if (index < 0 || JSON.stringify(current[index]) === JSON.stringify(updated)) return current;
-        const next = current.slice();
-        next[index] = updated;
-        return next;
-      });
-    };
-    const sync = () => {
-      for (const id of pendingRef.current ? pendingRef.current.split(",") : []) {
-        const revision = revisions.current.get(id) ?? 0;
-        void api.task(id).then((task) => {
-          if (!disposed && (revisions.current.get(id) ?? 0) === revision) {
-            revisions.current.set(id, revision + 1);
-            applyTask(task);
-          }
-        }).catch(() => undefined);
-      }
-    };
-    syncRef.current = sync;
-    const close = api.openTaskStream({
-      onTask: (task) => {
-        if (!pendingRef.current.split(",").includes(task.id)) return;
-        revisions.current.set(task.id, (revisions.current.get(task.id) ?? 0) + 1);
-        applyTask(task);
+    const sub = watchTasks({
+      ids: new Set(), publicMcp: true,
+      receive(task) {
+        setTasks(current => {
+          const index = current.findIndex(item => item.id === task.id);
+          if (index < 0) return task.viaMcp && task.origin !== "upload" ? [task, ...current] : current;
+          const old = current[index]!;
+          if (terminalStatuses.includes(old.status) && !terminalStatuses.includes(task.status)) return current;
+          if (JSON.stringify(old) === JSON.stringify(task)) return current;
+          const next = current.slice();
+          next[index] = task;
+          return next;
+        });
       },
-      onOpen: () => { connected = true; sync(); },
-      onError: () => { connected = false; },
     });
-    const fallback = window.setInterval(() => { if (!connected) sync(); }, 10000);
-    return () => { disposed = true; syncRef.current = () => undefined; window.clearInterval(fallback); close(); };
+    subscription.current = sub;
+    return () => { subscription.current = null; sub.dispose(); };
   }, [setTasks]);
-
-  // 创建响应和 SSE 事件可能交错：新任务进入列表时补查一次。
-  useEffect(() => { if (pendingIds) syncRef.current(); }, [pendingIds]);
+  useEffect(() => {
+    subscription.current?.update(new Set(pendingIds ? pendingIds.split(",") : []));
+  }, [pendingIds, setTasks]);
 }

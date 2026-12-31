@@ -1,3 +1,4 @@
+import { registerMcp, MCP_KEY } from "./local-mcp.js";
 import express, { type NextFunction, type Request, type Response } from "express";
 import path from "node:path";
 import fs from "node:fs";
@@ -79,12 +80,13 @@ export function createApp(options: { dataDir?: string } = {}) {
   const db = new AppDatabase(options.dataDir);
   const wpsPreviews = getWpsPreviewJobs(db);
   const sessionKeys = new KeyStore(db.dataDir);
-  try { sessionKeys.retainOnly([TAVILY_KEY_ID, ...db.listChannels().map((channel) => channel.id)]); } catch { console.warn("启动时清理旧渠道密钥失败，保留原文件"); }
+  try { sessionKeys.retainOnly([MCP_KEY, TAVILY_KEY_ID, ...db.listChannels().map((channel) => channel.id)]); } catch { console.warn("启动时清理旧渠道密钥失败，保留原文件"); }
   const runner = new TaskRunner(db, sessionKeys);
   const agent = new AgentService(db, runner, sessionKeys);
   const context: AppContext = { db, sessionKeys, runner, agent };
 
   app.disable("x-powered-by");
+  const registerMcpSettings = registerMcp(app, context);
   app.use("/api/conversations/:id/video-overview/:requestId", express.json({ limit: "2mb" }));
   // 万相支持 10 张参考图，每张 20MB，base64 后 * 4/3 ≈ 266MB；留 300MB 余量
   app.use(express.json({ limit: "300mb" }));
@@ -92,7 +94,8 @@ export function createApp(options: { dataDir?: string } = {}) {
     const origin = req.headers.origin;
     const wpsCapabilityRead = /^\/api\/wps-preview\/[0-9a-f-]{36}\/(?:claim|diagnostics|pages\/\d+)$/.test(req.path)
       && origin && /^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(origin);
-    if (origin === "http://tauri.localhost" || origin === "tauri://localhost" || origin === "http://127.0.0.1:5173" || wpsCapabilityRead) {
+    const devOrigin = process.env.CHATCANVAS_DEV_PORT === "5174" ? "http://127.0.0.1:5174" : "http://127.0.0.1:5173";
+    if (origin === "http://tauri.localhost" || origin === "tauri://localhost" || origin === devOrigin || wpsCapabilityRead) {
       res.setHeader("Access-Control-Allow-Origin", origin);
       res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
       res.setHeader("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
@@ -109,6 +112,7 @@ export function createApp(options: { dataDir?: string } = {}) {
     next();
   });
 
+  registerMcpSettings();
   app.get("/api/health", (_req, res) => res.json(ok({ status: "ok", version: APP_VERSION })));
 
   // WPS loads its add-in over loopback even in a packaged Tauri build, where the UI is embedded.

@@ -485,6 +485,8 @@ export interface ConfirmVideoInput {
  * 前端不必也不该再去解析 alias——alias 表只活在服务端。
  */
 export interface ConfirmPreview {
+  /** 旧卡无此字段。每个付费调用独立锁定，不随默认值和别名顺序变化。 */
+  generationTargets?: Array<{ channelId: string; channelVersion: string; model: string; alias: string } | null>;
   /**
    * 待确认的原因：
    * - `video_policy` / `session_limit`：生成闸门（§13）

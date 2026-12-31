@@ -92,6 +92,22 @@ export class AssetRepository {
     this.db.prepare("UPDATE assets SET thumb_path = ? WHERE id = ?").run(thumbPath, assetId);
   }
 
+  assetsByTask(ids: string[]) {
+    const result = new Map<string, AssetRow[]>();
+    for (let offset = 0; offset < ids.length; offset += 400) {
+      const batch = ids.slice(offset, offset + 400);
+      const rows = this.db.prepare(`SELECT * FROM assets WHERE task_id IN (${batch.map(() => "?").join(",")})
+        ORDER BY task_id, created_at, rowid`).all(...batch) as DbRow[];
+      for (const row of rows) {
+        const asset = this.assetFromRow(row);
+        const list = result.get(asset.taskId);
+        if (list) list.push(asset);
+        else result.set(asset.taskId, [asset]);
+      }
+    }
+    return result;
+  }
+
   listAssets(taskId: string): AssetRow[] {
     const rows = this.db.prepare("SELECT * FROM assets WHERE task_id = ? ORDER BY created_at ASC").all(taskId) as DbRow[];
     return rows.map((row) => this.assetFromRow(row));

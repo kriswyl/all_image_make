@@ -255,7 +255,7 @@ export function registerStoryboardRoutes(app: Express, db: AppDatabase, sessionK
       if (!item.assetId) continue;
       const asset = db.getAsset(item.assetId);
       const task = asset && db.getTaskRow(asset.taskId);
-      const publicAsset = task?.libraryScope === "public" || (task?.libraryScope === "legacy" && db.listLibraryTaskViews().some((entry) => entry.id === task.id));
+      const publicAsset = task?.libraryScope === "public" || (task?.libraryScope === "legacy" && db.isLibraryTask(task.id));
       if (!asset || !asset.mimeType.startsWith("image/") || !publicAsset) throw new AppError("STORYBOARD_ASSET_INVALID", `「${item.name}」的参考图不存在或不属于公共素材库`, 400);
     }
     if (!db.getStoryboardProject(id)) return res.status(404).json(fail("STORYBOARD_NOT_FOUND", "分镜不存在"));

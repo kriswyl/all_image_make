@@ -5,7 +5,8 @@
  * Agent 或另一个窗口可能已经改过同一块板，硬盖上去会丢东西。
  */
 import { useCallback, useEffect, useMemo, useRef } from "react";
-import { ApiError, api } from "../api";
+import { watchTasks } from "../hooks/task-feed";
+import { api } from "../api";
 import { useBoardDocument } from "./useBoardDocument";
 import {
   allocateNodeRef, boardGroups, BOARD_CONFIG_NODE_SIZE, BOARD_LIMITS, parseBoardDoc,
@@ -172,7 +173,7 @@ export function useBoard(
     reload, applyDelta, setView, setSelection, setViewport,
     applyLocal, updateLocalDocument, adoptSavedView, beginSubmission, flush, ensureSaved,
   } = useBoardDocument(boardId, onToast);
-  const reconcilingRef = useRef(false);
+
   const submittingBoardsRef = useRef(new Set<string>());
 
   const addNode = useCallback((type: BoardNodeType, position: { x: number; y: number }) => {
@@ -570,7 +571,7 @@ export function useBoard(
    * 在配置节点上生成图片。
    *
    * 先 flush：服务端按最新文档聚合上游，不能让它读到 400ms 前的旧提示词。
-   * 提交成功后服务端已经写好结果占位节点，后续由 reconcileTasks 轮询回填。
+   * 提交成功后服务端已经写好结果占位节点，后续由 reconcileTasks 订阅回填。
    */
   const generate = useCallback(async (nodeId: string, overrides?: {
     prompt?: string;
@@ -650,14 +651,14 @@ export function useBoard(
   }, [ensureSaved, beginSubmission]);
 
   /**
-   * 轮询进行中的任务，把结果写回占位节点。
+   * 订阅进行中的任务，把结果写回占位节点。
    *
    * 服务端刻意不在任务完成回调里改文档：那样会和用户正在编辑的文档抢版本。
    * 这里只合并 status / assetId / error，不碰位置、文本和 prompt。
    */
-  const reconcileTasks = useCallback(async () => {
+  const reconcileTasks = useCallback((results: Map<string, Task | null>) => {
     const current = viewRef.current;
-    if (!current || reconcilingRef.current) return;
+    if (!current) return;
     const boardId = current.id;
     const groups = new Map<string, BoardNode[]>();
     for (const node of current.doc.nodes) {
@@ -669,80 +670,71 @@ export function useBoard(
     }
     if (!groups.size) return;
 
-    reconcilingRef.current = true;
-    try {
-      const updates = new Map<string, Partial<BoardNode>>();
-      const expectedTasks = new Map<string, string>();
-      for (const [taskId, nodes] of groups) {
-        for (const node of nodes) expectedTasks.set(node.id, taskId);
-        const config = current.doc.nodes.find((node) => node.type === "config" && !node.imageBatchResultIds && node.lastTaskId === taskId);
-        if (config) expectedTasks.set(config.id, taskId);
-        let task: Task;
-        try {
-          task = await api.task(taskId);
-        } catch (error) {
-          if (error instanceof ApiError && error.status === 404) {
-            for (const node of nodes) {
-              updates.set(node.id, { status: "cancelled", error: "任务记录不存在" } as Partial<BoardNode>);
-            }
-            if (config) updates.set(config.id, { status: "cancelled", error: "任务记录不存在" } as Partial<BoardNode>);
-          }
-          continue;
+    const updates = new Map<string, Partial<BoardNode>>();
+    const expectedTasks = new Map<string, string>();
+    for (const [taskId, nodes] of groups) {
+      if (!results.has(taskId)) continue;
+      for (const node of nodes) expectedTasks.set(node.id, taskId);
+      const config = current.doc.nodes.find((node) => node.type === "config" && !node.imageBatchResultIds && node.lastTaskId === taskId);
+      if (config) expectedTasks.set(config.id, taskId);
+      const task = results.get(taskId);
+      if (!task) {
+        for (const node of nodes) {
+          updates.set(node.id, { status: "cancelled", error: "任务记录不存在" } as Partial<BoardNode>);
         }
-        if (!["succeeded", "failed", "cancelled", "expired"].includes(task.status)) continue;
-        // 一个任务可能出多张：按结果节点 ref 的数值顺序对应 assets 顺序
-        nodes.sort((left, right) => left.ref.localeCompare(right.ref, undefined, { numeric: true }));
-        const resultType = nodes[0]?.type;
-        const prefix = resultType === "video" ? "video/" : resultType === "audio" ? "audio/" : "image/";
-        const outputs = task.assets.filter((asset) => asset.mimeType.startsWith(prefix));
-        const kindLabel = resultType === "video" ? "视频" : resultType === "audio" ? "音频" : "图片";
-        nodes.forEach((node, index) => {
-          const output = outputs[node.type === "image" ? node.resultIndex ?? index : index];
-          if (task.status === "succeeded" && output) {
-            updates.set(node.id, {
-              assetId: output.id,
-              source: "generated",
-              status: "succeeded",
-              error: undefined,
-            } as Partial<BoardNode>);
-          } else {
-            const status = task.status === "cancelled" ? "cancelled" : "failed";
-            updates.set(node.id, {
-              status,
-              error: task.errorMessage ?? (task.status === "succeeded" ? `上游没有返回${kindLabel}` : "生成失败"),
-            } as Partial<BoardNode>);
-          }
-        });
-        if (config) {
-          const completed = nodes.filter((node, index) => outputs[node.type === "image" ? node.resultIndex ?? index : index]).length;
-          const ok = task.status === "succeeded" && completed === nodes.length;
-          updates.set(config.id, {
-            status: ok ? "succeeded" : task.status === "cancelled" ? "cancelled" : "failed",
-            error: ok
-              ? undefined
-              : task.errorMessage ?? (task.status === "succeeded"
-                ? `本批结果中有 ${nodes.length - completed} 个${kindLabel}未返回`
-                : "生成失败"),
+        if (config) updates.set(config.id, { status: "cancelled", error: "任务记录不存在" } as Partial<BoardNode>);
+        continue;
+      }
+      if (!["succeeded", "failed", "cancelled", "expired"].includes(task.status)) continue;
+      // 一个任务可能出多张：按结果节点 ref 的数值顺序对应 assets 顺序
+      nodes.sort((left, right) => left.ref.localeCompare(right.ref, undefined, { numeric: true }));
+      const resultType = nodes[0]?.type;
+      const prefix = resultType === "video" ? "video/" : resultType === "audio" ? "audio/" : "image/";
+      const outputs = task.assets.filter((asset) => asset.mimeType.startsWith(prefix));
+      const kindLabel = resultType === "video" ? "视频" : resultType === "audio" ? "音频" : "图片";
+      nodes.forEach((node, index) => {
+        const output = outputs[node.type === "image" ? node.resultIndex ?? index : index];
+        if (task.status === "succeeded" && output) {
+          updates.set(node.id, {
+            assetId: output.id,
+            source: "generated",
+            status: "succeeded",
+            error: undefined,
+          } as Partial<BoardNode>);
+        } else {
+          const status = task.status === "cancelled" ? "cancelled" : "failed";
+          updates.set(node.id, {
+            status,
+            error: task.errorMessage ?? (task.status === "succeeded" ? `上游没有返回${kindLabel}` : "生成失败"),
           } as Partial<BoardNode>);
         }
+      });
+      if (config) {
+        const completed = nodes.filter((node, index) => outputs[node.type === "image" ? node.resultIndex ?? index : index]).length;
+        const ok = task.status === "succeeded" && completed === nodes.length;
+        updates.set(config.id, {
+          status: ok ? "succeeded" : task.status === "cancelled" ? "cancelled" : "failed",
+          error: ok
+            ? undefined
+            : task.errorMessage ?? (task.status === "succeeded"
+              ? `本批结果中有 ${nodes.length - completed} 个${kindLabel}未返回`
+              : "生成失败"),
+        } as Partial<BoardNode>);
       }
-      if (!updates.size || viewRef.current?.id !== boardId) return;
-      applyLocal((doc) => ({
-        ...doc,
-        nodes: syncImageBatchStatus(doc.nodes.map((node) => {
-          if (node.type === "text" || node.status !== "loading") return node;
-          const taskId = node.type === "config" ? node.lastTaskId : node.taskId;
-          return taskId === expectedTasks.get(node.id) && updates.has(node.id)
-            ? { ...node, ...updates.get(node.id), updatedAt: now() } as BoardNode
-            : node;
-        })),
-      }), "generate:result", true);
-    } finally {
-      reconcilingRef.current = false;
     }
+    if (!updates.size || viewRef.current?.id !== boardId) return;
+    applyLocal((doc) => ({
+      ...doc,
+      nodes: syncImageBatchStatus(doc.nodes.map((node) => {
+        if (node.type === "text" || node.status !== "loading") return node;
+        const taskId = node.type === "config" ? node.lastTaskId : node.taskId;
+        return taskId === expectedTasks.get(node.id) && updates.has(node.id)
+          ? { ...node, ...updates.get(node.id), updatedAt: now() } as BoardNode
+          : node;
+      })),
+    }), "generate:result", true);
   }, [applyLocal]);
 
-  // 只要有 loading 的图片节点就每 1.5s 问一次任务状态；完成 / 关板后自动停
   const loadingTaskKey = (view?.doc.nodes ?? [])
     .filter((node) => (node.type === "image" || node.type === "video" || node.type === "audio")
       && node.status === "loading" && Boolean(node.taskId))
@@ -751,21 +743,38 @@ export function useBoard(
     .sort()
     .join(",");
 
-  useEffect(() => {
-    if (!loadingTaskKey) return;
-    let cancelled = false;
-    const tick = () => { if (!cancelled) void reconcileTasks(); };
-    tick();
-    const timer = window.setInterval(tick, 1500);
-    return () => { cancelled = true; window.clearInterval(timer); };
-  }, [loadingTaskKey, reconcileTasks]);
-
   const openedBoardId = view?.id;
-  const hasFailedVideo = view?.doc.nodes.some((node) => node.type === "video" && node.status === "failed" && node.taskId);
+  const activeTasks = useRef<ReturnType<typeof watchTasks> | null>(null);
   useEffect(() => {
-    if (!openedBoardId || !hasFailedVideo) return;
+    if (!openedBoardId) return;
+    const results = new Map<string, Task | null>();
+    let queued = false;
+    let disposed = false;
+    const stage = (id: string, task: Task | null) => {
+      if (task && !["succeeded", "failed", "cancelled", "expired"].includes(task.status)) return;
+      results.set(id, task);
+      if (queued) return;
+      queued = true;
+      queueMicrotask(() => {
+        if (disposed) return;
+        queued = false;
+        if (viewRef.current?.id === openedBoardId) reconcileTasks(results);
+        results.clear();
+      });
+    };
+    const sub = watchTasks({ ids: new Set(), receive: task => stage(task.id, task), missing: id => stage(id, null) });
+    activeTasks.current = sub;
+    return () => { disposed = true; sub.dispose(); activeTasks.current = null; };
+  }, [openedBoardId, reconcileTasks, viewRef]);
+  useEffect(() => {
+    activeTasks.current?.update(new Set(loadingTaskKey ? loadingTaskKey.split(",") : []));
+  }, [loadingTaskKey, openedBoardId, reconcileTasks]);
+
+  const failedVideos = view?.doc.nodes.flatMap(node =>
+    node.type === "video" && node.status === "failed" && node.taskId ? [node.taskId] : []).sort().join(",");
+  useEffect(() => {
+    if (!openedBoardId || !failedVideos) return;
     let closed = false;
-    let syncing = false;
     const applyRecovered = (task: Task) => {
       const current = viewRef.current;
       if (closed || current?.id !== openedBoardId || task.status !== "succeeded") return;
@@ -785,26 +794,9 @@ export function useBoard(
         }),
       }), "generate:recover", true);
     };
-    const sync = async () => {
-      if (syncing) return;
-      syncing = true;
-      const ids = new Set(viewRef.current?.doc.nodes.flatMap((node) =>
-        node.type === "video" && node.status === "failed" && node.taskId ? [node.taskId] : []));
-      try {
-        for (const id of ids) {
-          if (closed || viewRef.current?.id !== openedBoardId) return;
-          const task = await api.task(id).catch(() => null);
-          if (task) applyRecovered(task);
-        }
-      } finally {
-        syncing = false;
-      }
-    };
-    const unsubscribe = typeof EventSource === "undefined" ? undefined
-      : api.openTaskStream({ onTask: applyRecovered, onOpen: () => void sync(), onError: () => undefined });
-    void sync();
-    return () => { closed = true; unsubscribe?.(); };
-  }, [openedBoardId, hasFailedVideo, applyLocal, viewRef]);
+    const sub = watchTasks({ ids: new Set(failedVideos.split(",")), receive: applyRecovered, recoveryOnly: true });
+    return () => { closed = true; sub.dispose(); };
+  }, [openedBoardId, failedVideos, applyLocal, viewRef]);
 
   const cancelTask = useCallback(async (taskId: string) => {
     const boardId = boardIdRef.current;

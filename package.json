@@ -1,6 +1,6 @@
 {
   "name": "image-relay-studio",
-  "version": "2.4.9",
+  "version": "2.5.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -12,7 +12,7 @@
     "pretest": "node scripts/brand.mjs prepare",
     "dev": "node scripts/dev.mjs",
     "dev:server": "tsx watch src/server/index.ts",
-    "dev:web": "vite --host 127.0.0.1 --port 5173",
+    "dev:web": "vite --host 127.0.0.1",
     "dev:web:preview": "node scripts/preview-web.mjs",
     "build": "tsc --noEmit && tsc -p tsconfig.server.json && vite build",
     "tauri:dev": "node scripts/brand.mjs tauri dev",
@@ -26,6 +26,7 @@
     "release:installer": "npm test && npm run tauri:build && npm run tauri:package:installer",
     "tauri:build": "node scripts/tauri-bundle.mjs",
     "start": "node dist/server/server/index.js",
+    "perf:desktop": "node scripts/desktop-perf.mjs",
     "test": "vitest run --config vitest.config.ts",
     "models:docs": "npm test -- tests/model-docs.test.ts -u",
     "models:check": "npm test -- tests/model-docs.test.ts",

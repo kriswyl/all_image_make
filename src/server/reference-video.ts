@@ -48,7 +48,7 @@ function looksLikeAudio(buffer: Buffer) {
   return false;
 }
 
-export function validateReferenceMedia(file: ReferenceMediaUpload, kind: ReferenceMediaKind = "video") {
+export function validateReferenceMedia(file: ReferenceMediaUpload, kind: ReferenceMediaKind = "video", model?: string) {
   const detected = referenceMediaKindOf(file);
   if (kind === "audio") {
     if (detected !== "audio" || !looksLikeAudio(file.buffer)) {
@@ -62,8 +62,8 @@ export function validateReferenceMedia(file: ReferenceMediaUpload, kind: Referen
   if (detected !== "video" || file.buffer.length < 12 || file.buffer.subarray(4, 8).toString("ascii") !== "ftyp") {
     throw new AppError("REFERENCE_VIDEO_INVALID", "仅支持有效的 MP4 / MOV 视频", 400);
   }
-  if (file.buffer.length > MAX_REFERENCE_VIDEO_BYTES) {
-    throw new AppError("REFERENCE_VIDEO_INVALID", "视频不能超过 100 MB", 400);
+  if (file.buffer.length > (model === "happywan" ? 2 : 1) * MAX_REFERENCE_VIDEO_BYTES) {
+    throw new AppError("REFERENCE_VIDEO_INVALID", model === "happywan" ? "视频不能超过 200 MB" : "视频不能超过 100 MB", 400);
   }
 }
 
@@ -99,18 +99,18 @@ export function referenceVideoDuration(buffer: Buffer): number | null {
   return duration / scale;
 }
 
-export function referenceVideoAssetError(asset: AssetRow, mode: string, adapter?: string): string | undefined {
+export function referenceVideoAssetError(asset: AssetRow, mode: string, adapter?: string, model?: string): string | undefined {
   if (!asset.mimeType.startsWith("video/") || referenceMediaKindOf({ originalname: asset.fileName, mimetype: asset.mimeType }) !== "video") {
     return "请选择 MP4 或 MOV 视频";
   }
-  const maxBytes = adapter === "minimax-video" ? MINIMAX_REFERENCE_LIMITS.videoBytes : MAX_REFERENCE_VIDEO_BYTES;
+  const maxBytes = adapter === "minimax-video" ? MINIMAX_REFERENCE_LIMITS.videoBytes : model === "happywan" ? 2 * MAX_REFERENCE_VIDEO_BYTES : MAX_REFERENCE_VIDEO_BYTES;
   if (asset.byteSize > maxBytes) return `视频不能超过 ${maxBytes / 1024 / 1024} MB`;
-  const { min, max } = referenceVideoDurationRange(mode, undefined, adapter);
+  const { min, max } = referenceVideoDurationRange(mode, undefined, adapter, model);
   if (asset.duration != null && (asset.duration < min || asset.duration > max)) return `视频时长需为 ${min}–${max} 秒`;
 }
 
-export async function readReferenceVideoAsset(asset: AssetRow, mode: string, adapter?: string): Promise<ReferenceVideoUpload> {
-  const issue = referenceVideoAssetError(asset, mode, adapter);
+export async function readReferenceVideoAsset(asset: AssetRow, mode: string, adapter?: string, model?: string): Promise<ReferenceVideoUpload> {
+  const issue = referenceVideoAssetError(asset, mode, adapter, model);
   if (issue) throw new AppError("REFERENCE_VIDEO_INVALID", issue, 400);
   const base = path.resolve(asset.baseDir);
   const file = path.resolve(base, asset.relativePath);
@@ -120,14 +120,14 @@ export async function readReferenceVideoAsset(asset: AssetRow, mode: string, ada
   }
   const stat = await fs.lstat(file).catch(() => null);
   if (!stat?.isFile()) throw new AppError("REFERENCE_VIDEO_INVALID", "参考视频文件不存在", 400);
-  const maxBytes = adapter === "minimax-video" ? MINIMAX_REFERENCE_LIMITS.videoBytes : MAX_REFERENCE_VIDEO_BYTES;
+  const maxBytes = adapter === "minimax-video" ? MINIMAX_REFERENCE_LIMITS.videoBytes : model === "happywan" ? 2 * MAX_REFERENCE_VIDEO_BYTES : MAX_REFERENCE_VIDEO_BYTES;
   if (stat.size > maxBytes) throw new AppError("REFERENCE_VIDEO_INVALID", `视频不能超过 ${maxBytes / 1024 / 1024} MB`, 400);
   const mimetype = referenceMediaType({ name: asset.fileName, type: asset.mimeType })!.mime;
   const originalname = asset.title && referenceMediaType({ name: asset.title, type: "" })?.mime === mimetype ? asset.title : asset.fileName;
   const upload = { buffer: await fs.readFile(file), mimetype, originalname };
-  validateReferenceVideo(upload);
+  validateReferenceMedia(upload, "video", model);
   const duration = asset.duration ?? referenceVideoDuration(upload.buffer);
-  const { min, max } = referenceVideoDurationRange(mode, undefined, adapter);
+  const { min, max } = referenceVideoDurationRange(mode, undefined, adapter, model);
   if (duration != null && (duration < min || duration > max)) {
     throw new AppError("REFERENCE_VIDEO_INVALID", `视频时长需为 ${min}–${max} 秒`, 400);
   }
@@ -145,10 +145,11 @@ export async function uploadReferenceMedia(
   keys: KeyStore,
   file: ReferenceMediaUpload,
   kind: ReferenceMediaKind = "video",
+  model?: string,
 ): Promise<string> {
   const label = kind === "audio" ? "音频" : "视频";
   if (!channel.uploadEndpoint) throw new AppError("UPLOAD_UNSUPPORTED", "该渠道未配置视频上传服务", 400);
-  validateReferenceMedia(file, kind);
+  validateReferenceMedia(file, kind, model);
   return uploadReferenceFile(channel, keys, file, label);
 }
 

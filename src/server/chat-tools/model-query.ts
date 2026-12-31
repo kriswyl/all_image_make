@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { modelKey, modelNames, strictModelMatch } from "../../shared/model-alias.js";
 import { creativeModel } from "../../shared/creative-model.js";
 import { buildCapabilityAliases } from "../capabilities.js";
 import type { AppDatabase } from "../db.js";
@@ -21,15 +22,15 @@ export function modelQueries(db: Pick<AppDatabase, "listChannels">, registry?: C
         const aliases = buildCapabilityAliases(db.listChannels().filter(channel => channel.enabled));
         const label = (a: typeof aliases[number]) => a.kind === "video" ? "视频" : a.kind === "image" ? "图片" : a.adapterType === "gemini-tts" ? "语音" : "音乐";
         if (!inspect) {
-          const found = aliases.filter(a => [a.alias,a.model,a.kind,label(a),a.traits].join(" ").toLowerCase().includes(q));
+          const found = aliases.filter(a => [a.alias,a.model,a.kind,label(a),a.traits].join(" ").toLowerCase().includes(q) || modelNames(a).some(v => modelKey(v).includes(modelKey(q))));
           const offset = typeof parsed.data.offset === "number" ? parsed.data.offset : 0;
           const next = offset + 40 < found.length ? "，下一页 offset=" + (offset + 40) : "";
           return { ok: true, summary: "找到 " + found.length + " 个模型" + next, agentContext: JSON.stringify(found.slice(offset, offset + 40).map(a => ({
             alias: a.alias, model: a.model, type: label(a), traits: a.traits,
           }))) };
         }
-        const item = aliases.find(a => a.alias.toLowerCase() === q);
-        if (!item) return { ok: false, summary: "没有找到该别名，请先用 model_search 查找" };
+        const item = strictModelMatch(aliases, q);
+        if (!item) return { ok: false, summary: "未找到唯一模型，请先用 model_search 查找准确别名" };
         const names = item.kind === "image" ? ["generate_image", "edit_image"] : item.kind === "video" ? ["generate_video"]
           : [item.adapterType === "gemini-tts" ? "generate_speech" : "generate_music"];
         const activate = names.filter(tool => registry?.get(tool));

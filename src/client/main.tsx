@@ -66,9 +66,19 @@ ${selector} {
 
 initTheme();
 
+// Opt in from development DevTools with location.search = "?perf".
+const monitor = import.meta.env.DEV && new URLSearchParams(location.search).has("perf");
+const app = monitor ? (
+  <React.Profiler id="desktop" onRender={(_, phase, duration) => {
+    if (duration >= 16) console.debug("[cc.perf] React", phase, Math.round(duration), "ms");
+  }}>
+    <App />
+  </React.Profiler>
+) : <App />;
+
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    <App />
+    {app}
     <GlobalTooltip />
   </React.StrictMode>,
 );

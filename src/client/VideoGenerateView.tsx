@@ -86,7 +86,7 @@ export function VideoGenerateView(props: {
   const maxImages = spec ? maxImagesForMode(adapterType, props.selectedModel, spec.id) : caps?.maxReferenceImages ?? 0;
   /** 参考视频/音频各能放几段：Seedance 2.0 三段、2.5 十段，可灵一段 */
   const mediaLimits = referenceMediaLimits(adapterType, props.selectedModel, spec, localVideoUploadConfigured);
-  const draft = drafts[key] ?? defaultVideoDraft(adapterType, spec?.id);
+  const draft = drafts[key] ?? defaultVideoDraft(adapterType, spec?.id, props.selectedModel);
   const reading = props.media.reading || readingVideo;
   const seedanceInlineAudio = draft.inlineAudio || !channel?.uploadEndpoint;
   // 标题下的那行小字说的是「这一次会按哪种模式提交」，跟素材联动；
@@ -112,7 +112,7 @@ export function VideoGenerateView(props: {
   // 参数收敛：时长、分辨率、比例、声音按新渠道+模式复核，越界时说明原因
   useEffect(() => {
     if (!adapterType || !spec) return;
-    const base = drafts[key] ?? defaultVideoDraft(adapterType, spec.id);
+    const base = drafts[key] ?? defaultVideoDraft(adapterType, spec.id, props.selectedModel);
     const result = reconcileVideoDraft(base, { adapter: adapterType, model: props.selectedModel, mode: spec.id });
     if (JSON.stringify(result.draft) !== JSON.stringify(base)) {
       setDrafts((current) => ({ ...current, [key]: result.draft }));
@@ -126,12 +126,12 @@ export function VideoGenerateView(props: {
       if (!localVideoUploadConfigured) throw new Error("该渠道未配置上传服务，暂时无法上传参考视频");
       // 认类型交给扩展名（MIME 在有的机器上是空串），补上规范类型再往下传
       if (referenceMediaType(file)?.kind !== "video") throw new Error("请选择 MP4 或 MOV 视频");
-      const maxBytes = adapterType === "minimax-video" ? MINIMAX_REFERENCE_LIMITS.videoBytes : 100 * 1024 * 1024;
+      const maxBytes = adapterType === "minimax-video" ? MINIMAX_REFERENCE_LIMITS.videoBytes : (props.selectedModel === "happywan" ? 200 : 100) * 1024 * 1024;
       if (file.size > maxBytes) throw new Error(`视频不能超过 ${maxBytes / 1024 / 1024} MB`);
       setReadingVideo(true);
       const typed = withReferenceMediaType(file);
       const seconds = await mediaDuration(typed, "video");
-      const { min, max } = referenceVideoDurationRange(spec?.id, draft.orientation, adapterType);
+      const { min, max } = referenceVideoDurationRange(spec?.id, draft.orientation, adapterType, props.selectedModel);
       if (seconds < min || seconds > max) throw new Error(`视频时长需为 ${min}–${max} 秒`);
       if (!props.media.addVideo(key, typed, seconds, mediaLimits.videos)) throw new Error("当前模式放不下这段参考视频");
       return true;
@@ -173,7 +173,8 @@ export function VideoGenerateView(props: {
       setReadingVideo(true);
       const typed = withReferenceMediaType(file);
       const duration = await mediaDuration(typed, "audio");
-      if (duration > 15 || duration <= 0) throw new Error("音频时长需在 15 秒以内");
+      if (props.selectedModel === "happywan" && (duration < 2 || duration + bucket.audios.reduce((n,a) => n+a.duration,0) > 45)) throw new Error("参考音频单段至少 2 秒，合计不超过 45 秒");
+      if (props.selectedModel !== "happywan" && (duration > 15 || duration <= 0)) throw new Error("音频时长需在 15 秒以内");
       // 上游 r2v 实测要求音频 ≥1.8 秒，低于这个值会直接 400。
       if (adapterType === "seedance-video" && duration < 1.8) throw new Error("参考音频需至少 1.8 秒");
       if (adapterType === "minimax-video" && duration < MINIMAX_REFERENCE_LIMITS.minClipSeconds) throw new Error("参考音频需至少 2 秒");
@@ -345,6 +346,7 @@ export function VideoGenerateView(props: {
         ratio: caps.ratioField === "ratio" ? draft.ratio : undefined,
         audio: caps.supportsAudio ? draft.audio : undefined,
         promptExtend: caps.supportsPromptExtend ? draft.promptExtend : undefined,
+        ...(props.selectedModel === "happywan" && { wanOutputFormat: draft.wanOutputFormat, wanReturnLastFrame: draft.wanReturnLastFrame }),
         watermark: caps.supportsWatermark ? draft.watermark : undefined,
         seed: caps.supportsSeed ? optionalNumber(draft.seed) : undefined,
         wanVideoMode: adapterType === "wan-video" ? (resolved.mode as GenerationInput["wanVideoMode"]) : undefined,
@@ -404,7 +406,7 @@ export function VideoGenerateView(props: {
     if ((resolved.spec.needsReferenceVideo && !videos.length) || videos.length > limits.videos || audios.length > limits.audios || combinationError) {
       return props.onToast("error", combinationError ?? "原渠道当前无法接受这些参考视频或音频，请检查上传设置");
     }
-    const { min, max } = referenceVideoDurationRange(targetSpec.id, data.orientation, adapter);
+    const { min, max } = referenceVideoDurationRange(targetSpec.id, data.orientation, adapter, task.model);
     const timeError = videoTotalError(limits, videos.reduce((sum, item) => sum + (item.duration ?? 0), 0));
     if (timeError) return props.onToast("error", timeError);
     if (videos.some(({ duration = 0 }) => duration < min || duration > max)) {
@@ -414,14 +416,14 @@ export function VideoGenerateView(props: {
       return props.onToast("error", "MiniMax H3 参考视频不能超过 50 MB，请更换超限文件");
     }
     const audioMin = adapter === "seedance-video" ? 1.8 : adapter === "minimax-video" ? MINIMAX_REFERENCE_LIMITS.minClipSeconds : 0;
-    if (audios.some(({ duration = 0 }) => duration <= 0 || duration < audioMin || duration > 15)) {
-      return props.onToast("error", `请更换不符合当前模式时长要求（${audioMin}–15 秒）的参考音频`);
+    if (audios.some(({ duration = 0 }) => duration <= 0 || duration < audioMin || duration > (task.model === "happywan" ? 45 : 15))) {
+      return props.onToast("error", `请更换不符合当前模式时长要求（${audioMin}–${task.model === "happywan" ? 45 : 15} 秒）的参考音频`);
     }
     if (adapter === "minimax-video" && audios.some(({ file }) => !/\.(mp3|wav)$/i.test(file!.name))) {
       return props.onToast("error", "MiniMax H3 参考音频仅支持 MP3 或 WAV，请更换文件");
     }
     const targetKey = draftKey(adapter, targetSpec.id);
-    const base = defaultVideoDraft(adapter, targetSpec.id);
+    const base = defaultVideoDraft(adapter, targetSpec.id, task.model);
     const { draft: restoredDraft } = applySnapshotToDraft(base, data.snapshot);
     setDrafts((current) => ({ ...current, [targetKey]: { ...restoredDraft,
       timeoutSeconds: data.timeoutMs ? data.timeoutMs / 1000 : base.timeoutSeconds,

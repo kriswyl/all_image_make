@@ -20,6 +20,8 @@ export interface VideoDraft {
   ratio: string;
   audio: boolean;
   promptExtend: boolean;
+  wanOutputFormat?: "mp4" | "mov";
+  wanReturnLastFrame?: boolean;
   watermark: boolean;
   seed: string;
   timeoutSeconds: number;
@@ -34,8 +36,8 @@ export function draftKey(adapter: string | undefined, mode: string | undefined):
   return `${adapter ?? "none"}:${mode ?? "none"}`;
 }
 
-export function defaultVideoDraft(adapter: string | undefined, mode: string | undefined): VideoDraft {
-  const caps = adapter && adapter in VIDEO_CAPABILITIES ? VIDEO_CAPABILITIES[adapter as VideoAdapter] : null;
+export function defaultVideoDraft(adapter: string | undefined, mode: string | undefined, model?: string): VideoDraft {
+  const caps = adapter && adapter in VIDEO_CAPABILITIES ? videoCaps(adapter as VideoAdapter, model) : null;
   const resolutions = resolutionOptionsFor(adapter, mode);
   const preferred = caps?.defaultResolution;
   return {
@@ -85,7 +87,7 @@ export function reconcileVideoDraft(
 ): ReconcileResult {
   const { adapter, model, mode } = options;
   const spec = studioModeSpec(adapter, model, mode);
-  const caps = adapter && adapter in VIDEO_CAPABILITIES ? VIDEO_CAPABILITIES[adapter as VideoAdapter] : null;
+  const caps = adapter && adapter in VIDEO_CAPABILITIES ? videoCaps(adapter as VideoAdapter, model) : null;
   const notices: ReconcileNotice[] = [];
   if (!caps) return { draft, notices };
   const next: VideoDraft = { ...draft };
@@ -135,6 +137,7 @@ export function reconcileVideoDraft(
 }
 
 /** 模式切换后：把参数按新模式再收敛一次，素材槽由调用方按桶保留 */
+import { videoCaps } from "./video-capabilities.js";
 export function videoModeOfDraft(adapter: string | undefined, model: string, mode: string | undefined): VideoModeSpec | null {
   return studioModeSpec(adapter, model, mode);
 }
@@ -161,6 +164,8 @@ export function applySnapshotToDraft(
     ratio: snapshot.ratio ?? draft.ratio,
     audio: snapshot.audio ?? draft.audio,
     promptExtend: snapshot.promptExtend ?? draft.promptExtend,
+    wanOutputFormat: snapshot.wanOutputFormat,
+    wanReturnLastFrame: snapshot.wanReturnLastFrame,
     watermark: snapshot.watermark ?? draft.watermark,
     seed: snapshot.seed == null ? draft.seed : String(snapshot.seed),
   };

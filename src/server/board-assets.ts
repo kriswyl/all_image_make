@@ -263,7 +263,7 @@ export function linkBoardAsset(db: AppDatabase, boardId: string, assetId: string
   if (!asset) throw new AppError("BOARD_ASSET_NOT_FOUND", "素材不存在", 404);
   const linked = db.findBoardAssetRefs(assetId).some((ref) => ref.boardId === boardId);
   const task = db.getTaskRow(asset.taskId);
-  const publicAsset = task?.libraryScope === "public" || (task?.libraryScope === "legacy" && db.listLibraryTaskViews().some((item) => item.id === asset.taskId));
+  const publicAsset = task?.libraryScope === "public" || (task?.libraryScope === "legacy" && db.isLibraryTask(asset.taskId));
   if (!linked && !publicAsset) {
     const projectId = db.projects.conversationProjectId(board.threadId);
     if (!projectId || !db.projects.hasAssets(projectId, [assetId])) {

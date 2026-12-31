@@ -33,6 +33,57 @@ function legacyAudioDefault(db: AppDatabase, adapterType: "suno-music" | "gemini
   return entry?.adapterType === adapterType ? legacy : "";
 }
 
+const defaultKeys = {
+  image: "agentDefaultImageAlias", video: "agentDefaultVideoAlias",
+  music: "agentDefaultMusicAlias", speech: "agentDefaultSpeechAlias",
+};
+type Group = keyof typeof defaultKeys;
+type Binding = { alias: string; channelId: string; model: string };
+function candidates(db: AppDatabase, group: Group) {
+  return buildCapabilityAliases(db.listChannels()).filter(a =>
+    group === "music" ? a.adapterType === "suno-music" : group === "speech" ? a.adapterType === "gemini-tts" : a.kind === group);
+}
+
+// 保留老版本的别名键。新键按渠道和原始型号绑定，列表排序变化只影响显示别名。
+function bind(db: AppDatabase, group: Group, alias: string) {
+  const hits = alias ? candidates(db, group).filter(a => a.alias === alias) : [];
+  const hit = hits.length === 1 ? hits[0] : undefined;
+  db.setSetting(defaultKeys[group] + "Target", alias ? JSON.stringify({
+    alias, channelId: hit?.channelId ?? "", model: hit?.model ?? "",
+  }) : "");
+}
+
+export function saveGenerationDefault(db: AppDatabase, group: Group, alias: string) {
+  bind(db, group, alias);
+  db.setSetting(defaultKeys[group], alias);
+}
+
+function rawDefault(db: AppDatabase, group: Group) {
+  return db.getSetting(defaultKeys[group]) ?? (group === "music" ? legacyAudioDefault(db, "suno-music")
+    : group === "speech" ? legacyAudioDefault(db, "gemini-tts") : "");
+}
+
+// 在渠道变更前迁移已有配置，避免停用渠道后才把旧序号绑定到新渠道。
+export function migrateGenerationDefaults(db: AppDatabase) {
+  for (const group of Object.keys(defaultKeys) as Group[]) {
+    const alias = rawDefault(db, group);
+    if (alias && !db.getSetting(defaultKeys[group] + "Target")) bind(db, group, alias);
+  }
+}
+
+function currentDefault(db: AppDatabase, group: Group) {
+  const raw = db.getSetting(defaultKeys[group] + "Target");
+  if (!raw) return rawDefault(db, group);
+  try {
+    const target = JSON.parse(raw) as Binding;
+    if (!target.channelId && !candidates(db, group).some(a => a.alias === target.alias)) return target.alias;
+    const hit = candidates(db, group).find(a => a.channelId === target.channelId && a.model === target.model);
+    return hit?.alias ?? "（默认模型已失效，请重新选择）";
+  } catch {
+    return "（默认模型配置异常，请重新选择）";
+  }
+}
+
 /** 新建会话时的 Agent 默认值，存在 settings 表里，用户可在设置页改 */
 export function readAgentDefaults(db: AppDatabase): AgentDefaults {
   const policy = db.getSetting("agentVideoConfirmPolicy");
@@ -45,10 +96,10 @@ export function readAgentDefaults(db: AppDatabase): AgentDefaults {
       ? (imagePolicy as ImageConfirmPolicy) : "batch_only",
     visionEnabled: db.getSetting("agentVisionEnabled") !== "0",
     // 空串 = 没设，大脑不点名时退回类目第一个（问题 5）。alias 是否还有效不在这里判断
-    defaultImageAlias: db.getSetting("agentDefaultImageAlias") ?? "",
-    defaultVideoAlias: db.getSetting("agentDefaultVideoAlias") ?? "",
-    defaultMusicAlias: db.getSetting("agentDefaultMusicAlias") ?? legacyAudioDefault(db, "suno-music"),
-    defaultSpeechAlias: db.getSetting("agentDefaultSpeechAlias") ?? legacyAudioDefault(db, "gemini-tts"),
+    defaultImageAlias: currentDefault(db, "image"),
+    defaultVideoAlias: currentDefault(db, "video"),
+    defaultMusicAlias: currentDefault(db, "music"),
+    defaultSpeechAlias: currentDefault(db, "speech"),
     // 旧字段继续回传，老前端还能用；新前端不再读它
     defaultAudioAlias: db.getSetting("agentDefaultAudioAlias") ?? "",
   };
@@ -70,4 +121,10 @@ export function pickBrainChannel(db: AppDatabase, channelId?: string, model?: st
   const resolved = model && channel.models.includes(model) ? model : channel.models[0];
   if (!resolved) throw new AppError("BRAIN_UNAVAILABLE", `渠道「${channel.name}」还没有配置任何模型`, 400);
   return { channelId: channel.id, model: resolved };
+}
+
+export function generationDefaults(db: AppDatabase) {
+  const defaults = readAgentDefaults(db);
+  return { image: defaults.defaultImageAlias || undefined, video: defaults.defaultVideoAlias || undefined,
+    music: defaults.defaultMusicAlias || undefined, speech: defaults.defaultSpeechAlias || undefined };
 }

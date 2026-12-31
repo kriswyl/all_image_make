@@ -1,3 +1,5 @@
+import { videoCaps } from "../shared/video-capabilities.js";
+import { generationDefaults } from "./agent-settings.js";
 import { supportsBanana3 } from "../shared/gemini-image.js";
 import { videoUsesGenericImages } from "../shared/video-modes.js";
 import { resolveBoardMentions } from "../shared/board-mentions.js";
@@ -10,7 +12,7 @@ import type { ReferenceImageUpload, TaskRunner } from "./tasks.js";
 import { prepareImageBytes, videoInlineProfile } from "./vision.js";
 import { buildCapabilityAliases, resolveAlias } from "./capabilities.js";
 import type { GenerationInput, KlingMediaType, SeedanceVideoMode, Task, VideoMediaType, WanVideoMode } from "../shared/types.js";
-import { VIDEO_CAPABILITIES, VIDEO_DEFAULTS, type VideoAdapter } from "../shared/video-capabilities.js";
+import { VIDEO_CAPABILITIES, videoDefaultsFor, type VideoAdapter } from "../shared/video-capabilities.js";
 import { TTS_DEFAULT_VOICE, TTS_VOICES } from "../shared/tts.js";
 import type { KeyStore } from "./key-store.js";
 import { boardView, requireBoard } from "./board-core.js";
@@ -59,7 +61,7 @@ export async function generateBoardMediaNode(input: {
       aliases,
       overrides.model ?? node.model,
       "image",
-      db.getSetting("agentDefaultImageAlias") ?? undefined,
+      generationDefaults(db).image,
     );
     if (!resolution) throw new AppError("BOARD_NO_IMAGE_CHANNEL", "还没有可用的生图渠道，请先到「模型配置」添加", 400);
     const channel = db.getChannel(resolution.channelId);
@@ -133,12 +135,12 @@ export async function generateBoardMediaNode(input: {
       aliases,
       overrides.model ?? node.model,
       "video",
-      db.getSetting("agentDefaultVideoAlias") ?? undefined,
+      generationDefaults(db).video,
     );
     if (!resolution) throw new AppError("BOARD_NO_VIDEO_CHANNEL", "还没有可用的视频渠道，请先到「模型配置」添加", 400);
     const channel = db.getChannel(resolution.channelId);
     if (!channel || !channel.enabled) throw new AppError("BOARD_NO_VIDEO_CHANNEL", "解析到的视频渠道不存在或未启用", 400);
-    const capability = VIDEO_CAPABILITIES[channel.adapterType as VideoAdapter];
+    const capability = videoCaps(channel.adapterType as VideoAdapter, resolution.model);
     if (!capability) throw new AppError("BOARD_VIDEO_CHANNEL_MISMATCH", `渠道「${channel.name}」不是视频模型`, 400);
     const resolved = resolveBoardVideoSelection({
       doc: board.doc,
@@ -152,7 +154,7 @@ export async function generateBoardMediaNode(input: {
       throw new AppError("BOARD_VIDEO_INVALID", resolved.error ?? "这次视频用哪几张图没定下来", 400);
     }
     const selection = resolved.selection;
-    const defaults = VIDEO_DEFAULTS[channel.adapterType] ?? { duration: 5, resolution: "720p", audio: false };
+    const defaults = videoDefaultsFor(channel.adapterType, resolution.model) ?? { duration: 5, resolution: "720p", audio: false };
     const duration = overrides.durationSeconds ?? node.durationSeconds ?? defaults.duration;
     const resolutionValue = overrides.resolution ?? node.resolution ?? defaults.resolution;
     const audio = overrides.audio ?? node.audio ?? defaults.audio;
@@ -230,7 +232,7 @@ export async function generateBoardMediaNode(input: {
       model: resolution.alias,
       channelId: channel.id,
       ...(selection.mode === "motion-control" ? {} : { videoMode: selection.mode }),
-      durationSeconds: duration,
+      durationSeconds: duration === -1 ? undefined : duration,
       resolution: resolutionValue,
       audio,
       promptExtend,
@@ -260,8 +262,8 @@ export async function generateBoardMediaNode(input: {
         : "当前模型是音乐模型，不能用来做配音", 400);
     }
     const preferred = audioKind === "music"
-      ? db.getSetting("agentDefaultMusicAlias") ?? db.getSetting("agentDefaultAudioAlias") ?? undefined
-      : db.getSetting("agentDefaultSpeechAlias") ?? db.getSetting("agentDefaultAudioAlias") ?? undefined;
+      ? generationDefaults(db).music
+      : generationDefaults(db).speech;
     const resolution = resolveAlias(aliases, hint, "audio", preferred);
     if (!resolution) throw new AppError("BOARD_NO_AUDIO_CHANNEL", "没有解析到可用的音频模型", 400);
     const channel = db.getChannel(resolution.channelId);

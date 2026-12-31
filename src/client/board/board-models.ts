@@ -1,6 +1,6 @@
 import { matchModelAlias } from "../../shared/model-alias";
 import type { BoardAudioKind, ConfigBoardNode } from "../../shared/board";
-import { VIDEO_DEFAULTS } from "../../shared/video-capabilities";
+import { videoDefaultsFor } from "../../shared/video-capabilities";
 import { TTS_DEFAULT_VOICE } from "../../shared/tts";
 import { SEEDREAM_ADAPTER, SEEDREAM_DEFAULT_SIZE } from "../../shared/seedream";
 
@@ -36,9 +36,9 @@ export function describeBoardConfigModel(node: ConfigBoardNode, alias: BoardMode
       return { model: alias?.model, parameters: [size, `${node.count ?? 1} 张`].filter(Boolean).join(" · ") };
     }
     case "video": {
-      const defaults = alias ? VIDEO_DEFAULTS[alias.adapterType] : undefined;
+      const defaults = alias ? videoDefaultsFor(alias.adapterType, alias.model) : undefined;
       const duration = node.durationSeconds ?? defaults?.duration;
-      return { model: alias?.model, parameters: [node.resolution ?? defaults?.resolution, duration && `${duration} 秒`].filter(Boolean).join(" · ") };
+      return { model: alias?.model, parameters: [node.resolution ?? defaults?.resolution, duration === -1 ? "智能时长" : duration && `${duration} 秒`].filter(Boolean).join(" · ") };
     }
     case "audio":
       return { model: alias?.model, parameters: node.audioKind === "music" ? "音乐" : node.voice ?? TTS_DEFAULT_VOICE };

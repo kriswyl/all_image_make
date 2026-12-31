@@ -35,6 +35,8 @@ export interface TaskInputSnapshot {
   audio?: boolean;
   nativeAudio?: boolean;
   promptExtend?: boolean;
+  wanOutputFormat?: "mp4" | "mov";
+  wanReturnLastFrame?: boolean;
   watermark?: boolean;
   seed?: number;
   /** 参考图张数（文件不回收，只报数量） */
@@ -118,6 +120,8 @@ export function summarizeTaskInput(input: unknown): TaskInputSnapshot | null {
   if (typeof input.minimaxVideoMode === "string") snapshot.nativeAudio = true;
   else if (typeof input.audio === "boolean") snapshot.audio = input.audio;
   if (typeof input.promptExtend === "boolean") snapshot.promptExtend = input.promptExtend;
+  if (input.wanOutputFormat === "mov" || input.wanOutputFormat === "mp4") snapshot.wanOutputFormat = input.wanOutputFormat;
+  if (typeof input.wanReturnLastFrame === "boolean") snapshot.wanReturnLastFrame = input.wanReturnLastFrame;
   if (typeof input.watermark === "boolean") snapshot.watermark = input.watermark;
   if (typeof input.seed === "number") snapshot.seed = input.seed;
   if (referenceVideo) snapshot.referenceVideo = referenceVideo;

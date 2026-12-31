@@ -166,15 +166,9 @@ export function registerConversationRoutes(app: Express, db: AppDatabase, agent:
   }));
 
   app.get("/api/conversations", (_req, res) => {
-    res.json(ok(db.listConversations().map((conversation) => {
-      const messages = db.listMessages(conversation.id, 2);
-      const last = messages[messages.length - 1];
-      return {
-        ...conversation, running: agent.isRunning(conversation.id),
-        lastMessage: (last?.content ?? "").slice(0, 120),
-        messageCount: messages.length,
-      };
-    })));
+    res.json(ok(db.conversationSummaries().map(conversation => ({
+      ...conversation, running: agent.isRunning(conversation.id),
+    }))));
   });
 
   app.post("/api/conversations", (req, res) => {
@@ -328,7 +322,7 @@ export function registerConversationRoutes(app: Express, db: AppDatabase, agent:
     }
     const asset = db.getAsset(assetId);
     const task = asset && db.getTaskRow(asset.taskId);
-    const publicAsset = task?.libraryScope === "public" || (task?.libraryScope === "legacy" && db.listLibraryTaskViews().some((item) => item.id === task.id));
+    const publicAsset = task?.libraryScope === "public" || (task?.libraryScope === "legacy" && db.isLibraryTask(task.id));
     if (asset && (publicAsset || db.findBoardAssetRefs(assetId).length > 0 || db.assetHasOtherConversationReferences(assetId, id))) {
       throw new AppError("ASSET_SHARED", "该素材也属于公共素材或被画布引用，请先在相应位置处理，避免影响其他作品。", 409);
     }
@@ -382,9 +376,7 @@ export function registerConversationRoutes(app: Express, db: AppDatabase, agent:
         else mediaCount++;
         return { current, task: current ? undefined : db.getTaskRow(asset.taskId) };
       });
-      const publicLegacyIds = new Set(assets.some(({ task }) => task?.libraryScope === "legacy")
-        ? db.listLibraryTaskViews().map(({ id: taskId }) => taskId) : []);
-      if (assets.some(({ current, task }) => !current && task?.libraryScope !== "public" && (!task || !publicLegacyIds.has(task.id)))) {
+      if (assets.some(({ current, task }) => !current && task?.libraryScope !== "public" && (!task || task.libraryScope !== "legacy" || !db.isLibraryTask(task.id)))) {
         throw new AppError("ASSET_NOT_PUBLIC", "只能使用本会话或公共素材库中的素材", 403);
       }
     }

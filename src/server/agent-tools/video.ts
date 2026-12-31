@@ -4,9 +4,9 @@ import { assetRef, type Conversation, type ConversationVideoRole, type GenerateV
 import type { GenerationInput, KlingMediaType, SeedanceVideoMode, VideoMediaType, WanVideoMode } from "../../shared/types.js";
 import { referenceMediaCombinationError, maxImagesForMode, referenceMediaLimits, supportedVideoModes, videoModeSpec } from "../../shared/video-modes.js";
 import {
-  MINIMAX_REFERENCE_LIMITS, VIDEO_DEFAULTS, videoModeLabel, type ConversationVideoMode,
+  MINIMAX_REFERENCE_LIMITS, videoDefaultsFor, videoModeLabel, type ConversationVideoMode,
 } from "../../shared/video-capabilities.js";
-import { describeAliasChoice, resolveAlias } from "../capabilities.js";
+import { MODEL_SELECTION_ERROR, describeAliasChoice, resolveChatModel } from "../capabilities.js";
 import type { AppDatabase, AssetRow } from "../db.js";
 import { readReferenceVideoAsset, referenceVideoAssetError } from "../reference-video.js";
 import { minimaxAudioAssetError, minimaxAudioDataUrl } from "../minimax-reference-audio.js";
@@ -76,7 +76,7 @@ export function resolveVideoSelection(
     for (const ref of videoRefs) {
       const asset = findAsset(ref);
       if (!asset?.mimeType.startsWith("video/")) return { error: `参考视频 ${ref} 不在本会话、编号不唯一或不是视频，请提供明确的素材 ID` };
-      const problem = referenceVideoAssetError(asset, "reference", adapterType);
+      const problem = referenceVideoAssetError(asset, "reference", adapterType, model);
       if (problem) return { error: `${asset.title || asset.fileName}：${problem}` };
       if (!videos.some((item) => item.id === asset.id)) videos.push(asset);
     }
@@ -192,13 +192,11 @@ export function roleLabel(role: ConversationVideoRole) {
 }
 
 export async function generateVideo(ctx: ToolContext, args: GenerateVideoArgs): Promise<ToolOutcome> {
-  const resolution = resolveAlias(ctx.aliases, args.modelHint, "video", ctx.defaultAliases.video);
+  const resolution = resolveChatModel(ctx.aliases, args.modelHint, "video", ctx.defaultAliases.video, ctx.db.lastUserText?.(ctx.conversation.id), ctx.confirmed);
+  if (!resolution && (args.modelHint || ctx.defaultAliases.video || ctx.aliases.some(a => a.kind === "video"))) return failResult(MODEL_SELECTION_ERROR, "VIDEO_MODEL_NOT_FOUND");
   if (!resolution) return failResult("还没有可用的视频渠道，请先到「渠道配置」添加", "NO_VIDEO_CHANNEL");
   const channel = ctx.db.getChannel(resolution.channelId);
   if (!channel) return failResult("解析到的视频渠道不存在", "CHANNEL_NOT_FOUND");
-  if ((args.videoRefs?.length || args.audioRefs?.length) && args.modelHint && resolution.usedFallback) {
-    return failResult("没有找到指定的视频模型，请确认要用哪个渠道和模型", "VIDEO_MODEL_NOT_FOUND");
-  }
 
   const resolved = resolveVideoSelection(
     ctx.db, ctx.conversation, args, channel.adapterType, ctx.turnAttachmentIds, resolution.model, Boolean(channel.uploadEndpoint?.trim()),
@@ -206,7 +204,7 @@ export async function generateVideo(ctx: ToolContext, args: GenerateVideoArgs): 
   if (!resolved.selection) return failResult(resolved.error ?? "这次视频用哪几张图没定下来", "VIDEO_SELECTION_INVALID");
   const selection = resolved.selection;
   if (selection.videos?.length && !ctx.confirmed) return failResult("上传参考视频前需要用户确认", "VIDEO_CONFIRMATION_REQUIRED");
-  const defaults = VIDEO_DEFAULTS[channel.adapterType] ?? { duration: 5, resolution: "720p", audio: false };
+  const defaults = videoDefaultsFor(channel.adapterType, resolution.model) ?? { duration: 5, resolution: "720p", audio: false };
   const input: GenerationInput = {
     channelId: channel.id,
     model: resolution.model,
@@ -285,7 +283,7 @@ export async function generateVideo(ctx: ToolContext, args: GenerateVideoArgs): 
     const referenceVideoUploads = [];
     for (const asset of selection.videos ?? []) {
       ctx.signal?.throwIfAborted();
-      referenceVideoUploads.push(await readReferenceVideoAsset(asset, selection.mode, channel.adapterType));
+      referenceVideoUploads.push(await readReferenceVideoAsset(asset, selection.mode, channel.adapterType, resolution.model));
     }
     ctx.signal?.throwIfAborted();
     const created = await ctx.runner.create({

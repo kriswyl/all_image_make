@@ -68,3 +68,5 @@ export function musicModeOptions(mode: MusicMode) {
     styleControls: mode === "custom",
   };
 }
+
+export const MUSIC_CHAT_GUIDE = `自定义歌词需要 tags。翻唱指定一首已有会话歌曲并提供歌词，省略歌词时沿用原词。混音指定同一渠道的两首不同会话歌曲。音效可设置 tempo、key、loop。v6 创作支持 ${SUNO_TARGET_DURATIONS.join("/")} 秒目标时长，自定义歌词可设置 0 到 1 的 styleWeight 和 weirdness。`;

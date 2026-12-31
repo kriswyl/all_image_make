@@ -162,7 +162,7 @@ describe("默认生图模型（需求.md 问题 5）", () => {
     expect(String(imageToolData(view).aliasNote ?? "")).not.toContain("按你设的默认模型");
   });
 
-  it("设了一个已经失效的 alias 时退回第一个，并且如实说它失效了", async () => {
+  it("默认模型失效时停止，不向其他渠道提交", async () => {
     const relay = await startRelay();
     const booted = await boot(relay.baseUrl, "image-relay-stale-default-");
     await chatAndImageChannels(booted, relay.baseUrl);
@@ -175,13 +175,8 @@ describe("默认生图模型（需求.md 问题 5）", () => {
     const conversationId = (await request(booted.app).post("/api/conversations").send({}).expect(201)).body.data.id as string;
     const view = await runOneTurn(booted.app, conversationId);
 
-    const first = (await request(booted.app).get("/api/agent/capabilities").expect(200)).body.data.aliases
-      .filter((item: { kind: string }) => item.kind === "image")[0] as { alias: string };
-    expect(relay.imagePaths()).toEqual([`/v1/images/${first.alias}`]);
-
-    const note = String(imageToolData(view).aliasNote);
-    expect(note).toContain("已经删掉的渠道");
-    expect(note).toContain("已经不可用");
+    expect(relay.imagePaths()).toEqual([]);
+    expect(JSON.stringify(view)).toContain("模型不可用");
   });
 });
 

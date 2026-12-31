@@ -8,7 +8,7 @@ import { mergeConfirmArgs, withConfirmedVideoSelection } from "./agent-confirm.j
 import { nativeBatchCheckpoint, nativeMediaCheckpoint } from "./agent-media-checkpoint.js";
 import { asString } from "./agent-plan.js";
 import type { ToolOutcome } from "./agent-tools.js";
-import { buildCapabilityAliases, resolveAlias } from "./capabilities.js";
+import { buildCapabilityAliases, resolveGenerationAlias } from "./capabilities.js";
 import type { NativeMediaConfirmation } from "./chat-tools/native-image.js";
 import type { AppDatabase } from "./db.js";
 import { AppError } from "./tasks.js";
@@ -76,6 +76,35 @@ export class AgentConfirmationService {
     // 整批调用存在 plan.calls 里。
     const batch = planCalls(message.plan);
     const nativeMedia = db.getNativeMediaConfirmation(message.id);
+    const locks = message.confirm.generationTargets;
+    // 老卡没有渠道 ID，只有展示的型号和渠道名。仅在能唯一还原时继续。
+    const legacy = message.confirm;
+    let legacyAlias: string | undefined;
+    if (!nativeMedia && !locks && legacy.model && legacy.channelName &&
+        ["video_policy", "session_limit", "brain_down"].includes(legacy.reason)) {
+      const matches = buildCapabilityAliases(db.listChannels()).filter(a =>
+        a.model === legacy.model && a.channelName === legacy.channelName &&
+        (!legacy.adapterType || a.adapterType === legacy.adapterType));
+      if (matches.length !== 1) {
+        throw new AppError("CONFIRMATION_STALE", "无法唯一还原原确认卡的渠道和模型，请重新确认。", 409);
+      }
+      legacyAlias = matches[0]!.alias;
+      for (const call of batch) {
+        if (call.args.modelHint && call.args.modelHint !== legacyAlias && call.args.modelHint !== legacy.model) {
+          throw new AppError("CONFIRMATION_STALE", "旧确认卡中的模型与当前渠道不一致，请重新确认。", 409);
+        }
+        call.args = { ...call.args, modelHint: legacyAlias };
+      }
+    }
+    if (!nativeMedia && locks) {
+      const aliases = buildCapabilityAliases(db.listChannels());
+      if (locks.length !== Math.max(batch.length, 1) || locks.some(target => !target ||
+        db.getChannel(target.channelId)?.updatedAt !== target.channelVersion ||
+        !aliases.some(a => a.channelId === target.channelId && a.alias === target.alias && a.model === target.model))) {
+        throw new AppError("CONFIRMATION_STALE", "生成模型或渠道已改变，请取消确认卡后重新发起。", 409);
+      }
+      batch.forEach((call, i) => { call.args = { ...call.args, modelHint: locks[i]!.alias }; });
+    }
     if (batch.length > 1) {
       if (nativeMedia) this.validateNativeConfirmation(conversation, nativeMedia, batch.map(call => call.args));
       if (!db.claimAgentConfirmation(message, decision)) throw new AppError("NOT_PENDING", "这条已经处理过了", 409);
@@ -95,10 +124,12 @@ export class AgentConfirmationService {
     // 升级前就摆在那里的视频卡片没有 videoInputs / imageRefs：
     // 按卡片上当时显示的「主图当首帧」补回去，免得用户点确认时突然被要求重选
     const args = withConfirmedVideoSelection(merged, message.confirm);
+    if (legacyAlias) args.modelHint = legacyAlias;
+    if (!nativeMedia && locks?.[0]) args.modelHint = locks[0].alias;
     const uploadTarget = message.confirm.videoUploadTarget;
     if (uploadTarget && !nativeMedia) {
       const channel = db.getChannel(uploadTarget.channelId);
-      const resolved = resolveAlias(buildCapabilityAliases(db.listChannels()), asString(args.modelHint), "video");
+      const resolved = resolveGenerationAlias(buildCapabilityAliases(db.listChannels()), asString(args.modelHint), "video");
       if (!channel?.enabled || channel.updatedAt !== uploadTarget.channelVersion
         || resolved?.channelId !== channel.id || resolved.model !== message.confirm.model) {
         throw new AppError("CONFIRMATION_STALE", "视频渠道配置已改变，请取消这张确认卡后重新发起请求。", 409);
@@ -120,7 +151,7 @@ export class AgentConfirmationService {
       || brainChannel?.updatedAt !== checkpoint.channelVersion
       || !mediaChannel?.enabled || mediaChannel.updatedAt !== target.channelVersion
       || calls.some(args => {
-        const resolved = resolveAlias(aliases, asString(args.modelHint), target.kind);
+        const resolved = resolveGenerationAlias(aliases, asString(args.modelHint), target.kind);
         return resolved?.channelId !== target.channelId || resolved.model !== target.model;
       })) {
       throw new AppError("CONFIRMATION_STALE", "生成或对话渠道已改变，请取消这张确认卡后重新发起请求。", 409);

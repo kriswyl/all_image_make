@@ -86,7 +86,12 @@ it("发送时把公共素材与正文存为同一条消息，保持公共可见�
   const userMessages = linked.messages.filter(({ role }: { role: string }) => role === "user");
   expect(userMessages).toMatchObject([{ content: "参考这些素材", assetId: null, assetRefs: ["public", "voice"] }]);
   expect(collectTurnAssetIds(context.db, conversationId, userMessages[0].seq)).toEqual(["public", "voice"]);
-  expect(context.db.listLibraryTaskViews().map(({ id }) => id)).toContain("legacy-public");
+  const publicTasks = context.db.listLibraryTaskViews();
+  expect(publicTasks.map(({ id }) => id)).toContain("legacy-public");
+  for (const id of ["legacy-public", "public-media", "private-image"]) {
+    expect(context.db.isLibraryTask(id)).toBe(publicTasks.some(t => t.id === id));
+  }
+  expect(publicTasks.find(t => t.id === "legacy-public")?.assets).toEqual(context.db.getTaskView("legacy-public")?.assets);
   await request(app).delete(`${base}/assets/public`).expect(409);
   expect(context.db.getAsset("public")).not.toBeNull();
   expect(context.db.getAsset("sibling")).not.toBeNull();

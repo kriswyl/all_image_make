@@ -1,3 +1,4 @@
+import { videoCaps } from "../shared/video-capabilities.js";
 import { validateReferenceMedia } from "./reference-video.js";
 import { wavDurationSeconds } from "./task-media.js";
 import { AppError } from "./app-error.js";
@@ -40,7 +41,7 @@ export function assertVideoModeRequest(channel: ChannelLike, input: GenerationIn
   const modes = allVideoModes(adapter, input.model);
   // Grok 没有模式概念，只按参考图上限兜底
   if (!modes.length) {
-    const caps = VIDEO_CAPABILITIES[adapter as VideoAdapter];
+    const caps = videoCaps(adapter as VideoAdapter, input.model);
     const rawImages = input.rawParameters?.reference_images;
     const count = Array.isArray(rawImages) ? rawImages.length : genericImages;
     if (count > caps.maxReferenceImages) {
@@ -52,7 +53,22 @@ export function assertVideoModeRequest(channel: ChannelLike, input: GenerationIn
   const fields = videoInputFields(adapter);
   if (!fields) return;
   const media = input[fields.media] ?? [];
-  const requested = input[fields.mode] ?? (adapter === "minimax-video" ? resolveMinimaxMode(media, uploads.referenceVideoUploads) : undefined);
+  const happy = adapter === "wan-video" && input.model === "happywan";
+  const inferred = media.some(m => m.type === "last_frame") ? "first-last-frame" : media.some(m => m.type === "first_frame") ? "first-frame"
+    : media.length || uploads.referenceVideoUploads ? "reference" : "text-to-video";
+  if (happy) {
+    if (media.some(m => m.type === "file" || m.type === "link") || (genericImages && media.length))
+      throw new AppError("MODE_MEDIA_CONFLICT", "HappyWan 请按素材角色提交图片、视频或音频", 400);
+    const frames = media.filter(m => m.type === "first_frame" || m.type === "last_frame");
+    if (frames.length && (frames.length !== media.length || new Set(frames.map(m => m.type)).size !== frames.length ||
+        !frames.some(m => m.type === "first_frame") || (input.wanVideoMode && input.wanVideoMode !== inferred)))
+      throw new AppError("MODE_MEDIA_CONFLICT", "首尾帧不能重复或与参考素材混用", 400);
+    if (!frames.length && input.wanVideoMode?.includes("frame") && media.length)
+      throw new AppError("MODE_MEDIA_CONFLICT", "请按首尾帧角色提交图片", 400);
+    if (input.ratio && !videoCaps("wan-video",input.model).aspectRatios.includes(input.ratio))
+      throw new AppError("MODE_PARAM_UNSUPPORTED", "HappyWan 画幅不支持", 400);
+  }
+  const requested = input[fields.mode] ?? (happy ? inferred : undefined) ?? (adapter === "minimax-video" ? resolveMinimaxMode(media, uploads.referenceVideoUploads) : undefined);
   if (!requested) return;
   const spec = videoModeSpec(adapter, input.model, requested);
   if (!spec) {
@@ -152,7 +168,7 @@ export function assertVideoModeRequest(channel: ChannelLike, input: GenerationIn
   }
 
   // 参数档位：分辨率跟模式走（运动控制只到 1080P），时长在区间内
-  const caps = VIDEO_CAPABILITIES[adapter as VideoAdapter];
+  const caps = videoCaps(adapter as VideoAdapter, input.model);
   if (caps.maxPromptLength && Array.from(input.prompt).length > caps.maxPromptLength) {
     throw new AppError("MODE_PARAM_UNSUPPORTED", `提示词最多 ${caps.maxPromptLength} 字`, 400);
   }

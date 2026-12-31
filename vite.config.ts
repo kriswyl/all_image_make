@@ -63,6 +63,7 @@ export default defineConfig({
     exclude: ["@tauri-apps/plugin-dialog", "@tauri-apps/plugin-fs"],
   },
   server: {
+    port: process.env.CHATCANVAS_DEV_PORT === "5174" ? 5174 : 5173,
     proxy: {
       "/api/": apiProxy,
       "^/wps-addon/(?:index\\.html|setup\\.html|setup\\.js|runner\\.js|manifest\\.xml)(?:\\?|$)": apiProxy,

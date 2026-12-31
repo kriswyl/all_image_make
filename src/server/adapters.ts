@@ -299,6 +299,10 @@ export function buildGenerationRequest(channel: DbChannel, input: GenerationInpu
     headers["X-DashScope-Async"] = "enable";
 
     const media = buildWanMedia(input);
+    const happy = input.model === "happywan";
+    const taskType = input.wanVideoMode === "video-edit" ? "edit" : input.wanVideoMode === "video-extend" ? "extend"
+      : media.some(item => item.type.startsWith("reference_")) ? "reference" : "auto";
+    const locked = taskType === "edit" || taskType === "extend";
     // 文档要求：传入 file 或 link 素材时 prompt_extend 必须为 true
     const forcePromptExtend = media.some((item) => item.type === "file" || item.type === "link");
 
@@ -308,7 +312,14 @@ export function buildGenerationRequest(channel: DbChannel, input: GenerationInpu
         prompt: input.prompt,
         ...(media.length ? { media } : {}),
       }),
-      parameters: compact({
+      parameters: happy ? compact({
+        ...raw, reference_task_type: taskType,
+        resolution: input.resolution ?? "1080P", ratio: locked ? "adaptive" : input.ratio ?? "adaptive",
+        duration: taskType === "edit" ? -1 : input.duration ?? -1,
+        audio: input.audio ?? true, watermark: input.watermark ?? false,
+        output_format: input.wanOutputFormat ?? raw.output_format ?? "mp4",
+        return_last_frame: input.wanReturnLastFrame ?? raw.return_last_frame ?? false,
+      }) : compact({
         resolution: input.resolution,
         ratio: input.ratio,
         // 视频编辑不认时长：带上会被上游当参数错误
@@ -1076,6 +1087,7 @@ export function extractVideoCandidates(payload: unknown): VideoCandidate[] {
     if (typeof value === "string") {
       if (!/^https?:\/\//i.test(value)) return;
       // 扩展名能认出来的直接收，否则看字段名是否像视频地址
+      if (parentKey === "last_frame_url") return;
       if (VIDEO_EXTENSION_PATTERN.test(value) || VIDEO_KEY_PATTERN.test(parentKey)) {
         add(value, inheritedDuration, isStrong(parentKey, value));
       }

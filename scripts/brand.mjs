@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -194,6 +195,8 @@ if (invokedDirectly()) {
     const [subcommand, ...tauriArgs] = args;
     if (subcommand !== "dev" && subcommand !== "build") throw new Error("请选择 tauri dev 或 tauri build");
     const { env, cwd, cli, configPath } = tauriBuildOptions();
+    // Tauri dev starts the API and the desktop shell as siblings. Share one launch credential.
+    if (subcommand === "dev") env.CHATCANVAS_MCP_ADMIN = randomUUID();
     const result = spawnSync(process.execPath, [cli, subcommand, "--config", configPath, ...tauriArgs], { env, cwd, stdio: "inherit" });
     if (result.error) throw result.error;
     process.exitCode = result.status ?? 1;

@@ -187,6 +187,16 @@ export function VideoParamsPanel(props: VideoParamsPanelProps) {
             <input type="checkbox" checked={draft.promptExtend} onChange={(event) => onChange({ promptExtend: event.target.checked })} />
           </div>
         ) : null}
+        {adapter === "wan-video" && model === "happywan" && <>
+          <div className="vstudio-field">
+            <label htmlFor="wan-format">输出格式</label>
+            <SelectField id="wan-format" ariaLabel="输出格式" value={draft.wanOutputFormat ?? "mp4"} onChange={value => onChange({ wanOutputFormat: value === "mov" ? "mov" : "mp4" })}>
+              <option value="mp4">MP4（通用播放）</option>
+              <option value="mov">MOV（剪辑交付）</option>
+            </SelectField>
+          </div>
+          <label className="vstudio-field vstudio-switch"><span>同时保存尾帧（JPEG）</span><input type="checkbox" checked={draft.wanReturnLastFrame ?? false} onChange={e => onChange({ wanReturnLastFrame: e.target.checked })} /></label>
+        </>}
         {caps.supportsWatermark ? (
           <div className="vstudio-field vstudio-switch">
             <span>AI 生成水印</span>

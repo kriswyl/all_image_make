@@ -1,3 +1,4 @@
+import { generationDefaults } from "./agent-settings.js";
 import { supportsBanana3 } from "../shared/gemini-image.js";
 import { resolveBoardMentions } from "../shared/board-mentions.js";
 import crypto from "node:crypto";
@@ -26,7 +27,7 @@ export async function generateBoardImage(input: {
     aliases,
     input.overrides?.model ?? config.model,
     "image",
-    db.getSetting("agentDefaultImageAlias") ?? undefined,
+    generationDefaults(db).image,
   );
   if (!resolution) throw new AppError("BOARD_NO_IMAGE_CHANNEL", "还没有可用的生图渠道，请先到「模型配置」添加", 400);
   const channel = db.getChannel(resolution.channelId);

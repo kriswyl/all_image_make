@@ -2,7 +2,8 @@ import { BRAND } from "../../shared/brand.generated";
 import { LoadingIndicator } from "../ui/LoadingIndicator";
 import { Fragment, useEffect, useRef, useState } from "react";
 import { Activity, AlertCircle, CheckCircle2, ChevronDown, Plus, QrCode, Server, Settings2, Sparkles, Trash2, X } from "lucide-react";
-import { api } from "../api";
+import { LocalMcp } from "./LocalMcp";
+import { api, isTauriRuntime } from "../api";
 import { adapterLabels } from "../labels";
 import { channelKindOf, type Channel } from "../../shared/types";
 import type { ToastKind } from "../labels";
@@ -89,6 +90,7 @@ export function ChannelsView({ channels, onAdd, onQuickSetup, onEdit, onDelete, 
               </div>
             ) : null}
           </div> : null}
+          {isTauriRuntime() && <LocalMcp />}
           {onQuickSetup ? <button className="secondary-button" onClick={onQuickSetup}><Sparkles size={16} />按模型快速配置</button> : null}
           <button className="primary-button" onClick={onAdd}><Plus size={17} />添加渠道</button>
         </div>

@@ -40,7 +40,7 @@ async function mountChat(messages: ChatMessage[] = [], mediaAssets: CanvasAsset[
   vi.spyOn(api, "workspaceSkills").mockResolvedValue([{ name: "product-lookbook", description: "制作商品图" }]);
   vi.spyOn(api, "settings").mockRejectedValue(new Error("fixture settings unavailable"));
   const closeStream = vi.fn();
-  const openStream = vi.spyOn(api, "openConversationStream").mockReturnValue(closeStream);
+  const openStream = vi.spyOn(api, "openConversationStream").mockImplementation((_id, handlers) => { handlers.onOpen?.(); return closeStream; });
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
 
   const host = document.createElement("div");
@@ -202,8 +202,10 @@ it("切离聊天工作区不会停止会话订阅或清空输入框", async () =
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(area, "保留这段草稿");
       area.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    await setActive(false);
-    await setActive(true);
+    for (let i = 0; i < (process.env.CC_PERF ? 50 : 3); i++) {
+      await setActive(false);
+      await setActive(true);
+    }
     expect(document.querySelector(".composer-input")).toBe(area);
     expect(area.value).toBe("保留这段草稿");
     expect(openStream).toHaveBeenCalledTimes(1);

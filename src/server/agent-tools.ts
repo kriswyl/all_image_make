@@ -1,3 +1,6 @@
+import { MAX_VIDEO_DURATION } from "../shared/video-capabilities.js";
+import { SUNO_TARGET_DURATIONS } from "../shared/suno.js";
+import { MINIMAX_REFERENCE_LIMITS } from "../shared/video-capabilities.js";
 /** 工具参数校验与执行入口。各类生成工具通过 TaskRunner 提交任务。 */
 import { z } from "zod";
 import { assetRef } from "../shared/agent-types.js";
@@ -12,7 +15,7 @@ import { EXTENDED_IMAGE_QUALITIES, IMAGE_COMPLEXITIES } from "../shared/gpt-imag
 import { seedreamOptionsSchema } from "../shared/seedream.js";
 import { storyboardProjectDataSchema } from "../shared/storyboard-project.js";
 import { applyStyleSuffix } from "../shared/style-presets.js";
-import { BANANA_3_SIZES, bananaOptionsSchema } from "../shared/gemini-image.js";
+import { BANANA_GUIDE, BANANA_3_SIZES, bananaOptionsSchema } from "../shared/gemini-image.js";
 import { MAX_CANVAS_IMAGES, MAX_REFERENCE_IMAGES } from "../shared/types.js";
 import { MAX_IMAGE_GENERATION_REFERENCES } from "../shared/image-reference-limits.js";
 import { SEEDANCE_LIMITS } from "../shared/seedance-capabilities.js";
@@ -29,6 +32,8 @@ import { generateVideo } from "./agent-tools/video.js";
 import { callBrain, type BrainMessage } from "./brain.js";
 import { buildStoryboardTemplateInput, createCanvasTemplate } from "./canvas-template.js";
 
+const modelHintSchema = z.string().trim().max(200).optional().describe("仅用户指定时传准确别名或唯一模型 ID，未指定时省略");
+
 export { resolveAssetRef, resolveCanvasRefs, resolveImageRefs } from "./agent-tools/assets.js";
 export { prepareMusicInput, prepareSpeechInput } from "./agent-tools/audio.js";
 export { IMAGE_TASK_TIMEOUT_MS, IMAGE_WAIT_TIMEOUT_MS, MAX_EXTRA_REFERENCES } from "./agent-tools/image.js";
@@ -38,8 +43,8 @@ export { VIDEO_DEFAULTS } from "../shared/video-capabilities.js";
 
 const nonEmpty = (max: number) => z.string().trim().min(1).max(max);
 const imageModelParameters = {
-  imageSize: z.enum(BANANA_3_SIZES).optional().describe("Gemini 使用 1K / 2K / 4K，仅 Banana 3 另支持 8K；分层 SVG 仅 1K / 2K。GPT Image 使用 size。"),
-  bananaOptions: bananaOptionsSchema.optional().describe("仅 Banana 3：transparent 透明背景，googleSearch 谷歌搜索。需参考图的 layers：split 拆成多张独立图片（非拼贴），svg 分层 SVG。只提交一次。"),
+  imageSize: z.enum(BANANA_3_SIZES).optional().describe("以所选模型的 imageSizes 和图层限制为准。GPT Image 使用 size。"),
+  bananaOptions: bananaOptionsSchema.optional().describe(`仅 Banana 3：${BANANA_GUIDE}`),
   quality: z.enum(EXTENDED_IMAGE_QUALITIES).optional().describe("图像渲染质量。xhigh 和 max 用于 GPT Image 2.5/2.6。"),
   complexity: z.enum(IMAGE_COMPLEXITIES).nullable().optional().describe("GPT Image 2.5/2.6 的提示词规划复杂度，null 使用默认。"),
   seedreamOptions: seedreamOptionsSchema.optional().describe("豆包 Seedream 专用。5.5 标准提示词优化，透明背景可文生图。5.0 Pro 透明背景需单张带透明像素的 PNG，可选极速优化。图层分解只传一张图，按返回张数计费。maxLayerImages/textRecognition 仅限 5.5 拆层。"),
@@ -48,7 +53,7 @@ const imageModelParameters = {
 export const generateImageSchema = z.object({
   ...imageModelParameters,
   prompt: nonEmpty(20000),
-  modelHint: z.string().trim().max(80).optional(),
+  modelHint: modelHintSchema,
   size: z.string().trim().max(60).optional().describe("OpenAI 图片渠道用宽x高，例如 2048x1536。"),
   aspectRatio: z.string().trim().max(20).optional().describe("宽高比参数。GPT Image 使用 size；用户未指定比例时留空。"),
   // gemini 系站点只认 `imageSize`，OpenAI 系只认 `size`；两个都留着，由适配器各取所需。
@@ -63,7 +68,7 @@ export const generateImageSchema = z.object({
 export const editImageSchema = z.object({
   ...imageModelParameters,
   prompt: nonEmpty(20000),
-  modelHint: z.string().trim().max(80).optional(),
+  modelHint: modelHintSchema,
   imageRefs: z.array(z.string().trim().min(1).max(80)).max(MAX_IMAGE_GENERATION_REFERENCES).optional(),
   extraReferences: z.array(z.string().trim().min(1).max(80)).max(MAX_EXTRA_REFERENCES).optional(),
   // 改图照样能定输出尺寸：改完的画面未必沿用原图的形状
@@ -93,7 +98,7 @@ export const optimizePromptSchema = z.object({
 
 export const generateVideoSchema = z.object({
   prompt: nonEmpty(20000),
-  modelHint: z.string().trim().max(80).optional(),
+  modelHint: modelHintSchema,
   /*
    * `.catch(undefined)` 是给大脑兜底的：提示词里列了合法值，但它偶尔还是会自己发明一个
    * （「image-to-video」这类）。校验整轮失败的话，代价是重新问一次大脑、用户多等一个来回，
@@ -101,12 +106,12 @@ export const generateVideoSchema = z.object({
    * 最终用的是哪个 mode，确认卡和结果里都会照实写出来。
    */
   mode: z.enum(["text-to-video", "first-frame", "first-last-frame", "reference", "video-edit", "video-extend"]).optional().catch(undefined),
-  duration: z.coerce.number().int().min(1).max(30).optional(),
+  duration: z.coerce.number().int().min(1).max(MAX_VIDEO_DURATION).optional(),
   resolution: z.string().trim().max(10).optional(),
   audio: looseBoolean(),
   promptExtend: looseBoolean(),
   imageRefs: z.array(z.string().trim().min(1).max(80)).max(SEEDANCE_LIMITS["2.5"].maxImages).optional(),
-  audioRefs: z.array(z.string().trim().min(1).max(80)).max(3).optional(),
+  audioRefs: z.array(z.string().trim().min(1).max(80)).max(MINIMAX_REFERENCE_LIMITS.audios).optional(),
   videoRefs: z.array(z.string().trim().min(1).max(80)).max(SEEDANCE_LIMITS["2.5"].maxVideos).optional(),
   imageFrom: z.enum(["current", "none"]).optional(),
 });
@@ -122,9 +127,9 @@ export const generateMusicSchema = z.object({
   tempo: z.coerce.number().int().min(20).max(300).optional(),
   key: z.string().trim().max(10).optional(),
   loop: looseBoolean(),
-  modelHint: z.string().trim().max(80).optional(),
+  modelHint: modelHintSchema,
   version: z.string().trim().max(40).optional(),
-  targetDuration: z.union([z.literal(45), z.literal(60)]).optional(),
+  targetDuration: z.literal(SUNO_TARGET_DURATIONS).optional(),
   styleWeight: z.number().min(0).max(1).optional(),
   weirdness: z.number().min(0).max(1).optional(),
 });
@@ -135,7 +140,7 @@ export const generateSpeechSchema = z.object({
   style: z.string().trim().max(200).optional(),
   language: z.string().trim().max(20).optional(),
   secondVoice: z.string().trim().max(40).optional(),
-  modelHint: z.string().trim().max(80).optional(),
+  modelHint: modelHintSchema,
 });
 
 /** 新流程用的精简分镜模板：不写旧分镜表，直接生成无限画布模板 */

@@ -1,3 +1,4 @@
+import { MAX_VIDEO_DURATION } from "./video-capabilities.js";
 import { bananaOptionsSchema } from "./gemini-image.js";
 import { z } from "zod";
 import { IMAGE_COMPLEXITIES } from "./gpt-image-parameters.js";
@@ -58,12 +59,14 @@ export const generationSchema = z.object({
   responseModalities: z.array(z.enum(["TEXT", "IMAGE"])).max(2).optional(),
   seed: z.number().int().min(0).max(2147483647).optional(),
   // Video generation parameters
-  duration: z.number().int().min(-1).max(30).optional(),
+  duration: z.number().int().min(-1).max(MAX_VIDEO_DURATION).optional(),
   resolution: z.string().max(10).optional(),
   ratio: z.string().max(10).optional(),
   audio: z.boolean().optional(),
   promptExtend: z.boolean().optional(),
   watermark: z.boolean().optional(),
+  wanOutputFormat: z.enum(["mp4", "mov"]).optional(),
+  wanReturnLastFrame: z.boolean().optional(),
   wanVideoMode: z.enum([
     "text-to-video",
     "first-frame",
@@ -85,7 +88,7 @@ export const generationSchema = z.object({
     ]),
     // 图片和音频支持 data URI，视频走公网或 oss 地址。
     url: z.string().min(1).max(MAX_MEDIA_URL_CHARS),
-  })).max(20).optional(),
+  })).max(70).optional(),
   seedanceVideoMode: z.enum([
     "text-to-video",
     "first-frame",

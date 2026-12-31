@@ -1,3 +1,4 @@
+import { generationDefaults } from "./agent-settings.js";
 import { offerInstruction, takeInstructions } from "./turn-instructions.js";
 /**
  * 编排对话轮次、用户确认、会话状态和 SSE 广播。
@@ -21,7 +22,7 @@ import { finishNativeTask, recoverStaleConversations, settleFinishedTasks, type 
 import { handleTaskEvent } from "./agent-task-events.js";
 import type { ToolContext, ToolOutcome } from "./agent-tools.js";
 import { isVisionBlocked } from "./agent-vision.js";
-import { buildCapabilityAliases, resolveAlias } from "./capabilities.js";
+import { buildCapabilityAliases, resolveChatModel } from "./capabilities.js";
 import type { AppDatabase } from "./db.js";
 import type { KeyStore } from "./key-store.js";
 import { PresentationCoordinator } from "./presentation-coordinator.js";
@@ -445,7 +446,7 @@ export class AgentService {
   private offerPassthrough(conversationId: string, userMessage: ChatMessage, error: unknown) {
     const raw = (userMessage.content ?? "").trim();
     const aliases = buildCapabilityAliases(this.db.listChannels());
-    const resolution = resolveAlias(aliases, undefined, "image", this.defaultAliases().image);
+    const resolution = resolveChatModel(aliases, undefined, "image", this.defaultAliases().image, this.db.lastUserText?.(conversationId));
     const channel = resolution ? this.db.getChannel(resolution.channelId) : null;
 
     // 原话直接当 prompt：太长多半是整段需求而不是一句描述，截断总比把请求撑爆好
@@ -453,6 +454,8 @@ export class AgentService {
 
     const preview: ConfirmPreview = {
       reason: "brain_down",
+      generationTargets: [resolution && channel ? { channelId: resolution.channelId, model: resolution.model,
+        channelVersion: channel.updatedAt, alias: resolution.alias } : null],
       prompt,
       model: resolution?.model ?? "（还没有配置图片渠道）",
       channelName: channel?.name ?? "",
@@ -462,7 +465,7 @@ export class AgentService {
     const message = this.db.appendMessage({
       conversationId, role: "assistant", status: "pending",
       content: "我没有理解这句话的能力了，但生成还能用。确认的话，我就拿这句话当提示词画一张。",
-      toolName: "generate_image", toolArgs: { prompt }, confirm: preview,
+      toolName: "generate_image", toolArgs: { prompt, modelHint: resolution?.alias }, confirm: preview,
     });
     this.broadcast(conversationId, { type: "message", message });
     this.setStatus(conversationId, "awaiting_confirmation");
@@ -477,26 +480,8 @@ export class AgentService {
     settleFinishedTasks(this.taskEventHost(), conversationId);
   }
 
-  /**
-   * 用户在设置里挑的默认生图 / 生视频模型（需求.md 问题 5），存的是 alias。
-   *
-   * 只在**大脑没点名**时才起作用（见 `resolveAlias`），空串按「没设」处理。
-   * 存 alias 的代价是渠道被停用后它会失效，但那是正常情况而不是错误——
-   * `resolveAlias` 会如实退回并标记出来，不假装一切正常。
-   */
-  private defaultAliases(): { image?: string; video?: string; music?: string; speech?: string } {
-    // 旧版三个音频共用一个默认值；新键没设时把它同时交给音乐和语音，
-    // 工具自己会按适配器筛掉不匹配的那个（写歌只认 suno，朗读只认 tts）。
-    const legacyAudio = this.db.getSetting("agentDefaultAudioAlias") ?? "";
-    // 用 ?? 而不是 ||：用户把新键显式清成空串时，不该再把旧值捡回来
-    const music = this.db.getSetting("agentDefaultMusicAlias") ?? legacyAudio;
-    const speech = this.db.getSetting("agentDefaultSpeechAlias") ?? legacyAudio;
-    return {
-      ...(this.db.getSetting("agentDefaultImageAlias") ? { image: this.db.getSetting("agentDefaultImageAlias")! } : {}),
-      ...(this.db.getSetting("agentDefaultVideoAlias") ? { video: this.db.getSetting("agentDefaultVideoAlias")! } : {}),
-      ...(music ? { music } : {}),
-      ...(speech ? { speech } : {}),
-    };
+  private defaultAliases() {
+    return generationDefaults(this.db);
   }
 
   private toolContext(

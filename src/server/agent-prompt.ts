@@ -1,7 +1,7 @@
 import { BRAND } from "../shared/brand.generated.js";
 import { MAX_SESSION_TASKS } from "./agent-constants.js";
 import { assetRef, type Conversation } from "../shared/agent-types.js";
-import { BANANA_CHAT_GUIDANCE, VIDEO_REFERENCE_ENTRY_GUIDANCE } from "./capabilities.js";
+import { MODEL_SELECTION_GUIDANCE, VIDEO_REFERENCE_ENTRY_GUIDANCE } from "./capabilities.js";
 
 /**
  * §7 系统提示词。
@@ -86,7 +86,7 @@ export function buildSystemPrompt(
     "- reply — 只是回话，不生成任何东西。args: {text(必填)}",
     "",
     "尺寸有两套写法，按渠道挑一个（下面能力清单里每一项标了是哪种）：",
-    BANANA_CHAT_GUIDANCE,
+    MODEL_SELECTION_GUIDANCE,
     "OpenAI 系的渠道认 `size`（如 1024x1024），gemini 系的渠道认 `imageSize`（1K/2K/4K，仅 Banana 3 另支持 8K，大小写敏感）。",
     "写错名字的参数会被丢掉、请求体里根本没有，上游就会报参数错误——所以拿不准时**两个都别写**，",
     "系统会按渠道补上默认值，卡片上会标出「（默认）」让你知道补了什么。",
@@ -113,7 +113,7 @@ export function buildSystemPrompt(
     "5. prompt 要写成完整、具体的画面描述，不要直接复制用户的口语；用户原话里的关键信息一个都不能丢。",
     "   **例外**：当前状态里标了「原话直发」时，这条作废——prompt 必须逐字使用用户那句话，",
     "   一个标点都不许改，也不要调 optimize_prompt。那是用户自己攒的提示词，被改写就不是他要的了。",
-    "6. 用户没指定模型就留空 modelHint，系统会选默认的；模型没做到用户要的效果时可以换个 alias 再试。",
+    "6. 用户没指定模型就留空 modelHint，系统会选默认的；换模型前先征得用户同意。",
     "7. 拿不准用户要什么、或者有几个明显不同的方向时，用 ask 问清楚，不要猜。",
     "8. 任务失败时先看工具结果里的原因：能换个参数重试就重试一次，重试还是不成就用 reply 如实说明。",
     "   一批里只有几个失败时，**只重试失败的那几个**——把已经出好的图重画一遍就是让用户为同一张图付两次钱。",

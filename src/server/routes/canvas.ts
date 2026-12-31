@@ -1,3 +1,4 @@
+import { MAX_VIDEO_DURATION } from "../../shared/video-capabilities.js";
 import multer from "multer";
 import { z } from "zod";
 import { IMAGE_COMPLEXITIES } from "../../shared/gpt-image-parameters.js";
@@ -119,7 +120,7 @@ const boardGenerateSchema = z.object({
     moderation: z.enum(["auto", "low"]).optional(),
     count: z.coerce.number().int().min(1).max(8).optional(),
     videoMode: z.enum(BOARD_VIDEO_MODES).optional(),
-    durationSeconds: z.coerce.number().int().min(1).max(30).optional(),
+    durationSeconds: z.coerce.number().int().min(1).max(MAX_VIDEO_DURATION).optional(),
     resolution: z.string().trim().max(20).optional(),
     audio: z.boolean().optional(),
     promptExtend: z.boolean().optional(),

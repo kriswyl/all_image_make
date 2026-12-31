@@ -1798,7 +1798,7 @@ dependencies = [
 
 [[package]]
 name = "image_relay_studio"
-version = "2.4.9"
+version = "2.5.0"
 dependencies = [
  "log",
  "serde",
@@ -1812,6 +1812,7 @@ dependencies = [
  "tauri-plugin-shell",
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
+ "uuid",
 ]
 
 [[package]]

@@ -138,7 +138,7 @@ export async function observeBoardImages(
         if (remaining <= 0) { missed.push(`素材 ${id}（附图已达上限）`); continue; }
         const asset = db.getAsset(id);
         const task = asset && db.getTaskRow(asset.taskId);
-        const isPublic = task?.libraryScope === "public" || (task?.libraryScope === "legacy" && db.listLibraryTaskViews().some((item) => item.id === task.id));
+        const isPublic = task?.libraryScope === "public" || (task?.libraryScope === "legacy" && db.isLibraryTask(task.id));
         const permitted = asset && (isPublic || taskIds.has(asset.taskId) || db.findBoardAssetRefs(id).some((item) => item.boardId === board.id));
         const view = permitted && asset?.mimeType.startsWith("image/")
           ? await assetVisionParts(db, asset, `素材 ${id}（生成历史或公共素材）`, Math.max(1, Math.min(remaining, 4)))

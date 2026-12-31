@@ -46,7 +46,7 @@ const referenceUpload = multer({
 const referenceMediaUpload = multer({
   storage: multer.memoryStorage(),
   // 混合任务的 payload 仍可含内联图片。表单解析上限和任务的内联素材预算分别检查。
-  limits: { fileSize: 100 * 1024 * 1024 + 1, fieldSize: 64 * 1024 * 1024, files: 20, fields: 1 },
+  limits: { fileSize: 200 * 1024 * 1024 + 1, fieldSize: 64 * 1024 * 1024, files: 20, fields: 1 },
   fileFilter: (_req, file, callback) => referenceMediaKindOf(file)
     ? callback(null, true) : callback(new AppError("REFERENCE_MEDIA_INVALID", "仅支持 MP4 / MOV 视频与 MP3 / M4A / AAC / WAV 音频", 400)),
 });

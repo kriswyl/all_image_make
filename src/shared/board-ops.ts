@@ -1,3 +1,4 @@
+import { MAX_VIDEO_DURATION } from "./video-capabilities.js";
 /**
  * 无限画布 Agent 的批量操作协议。
  *
@@ -40,7 +41,7 @@ const generationPatchShape = {
   moderation: z.enum(["auto", "low"]).optional(),
   count: z.number().int().min(1).max(BOARD_LIMITS.maxCount).optional(),
   videoMode: z.enum(BOARD_VIDEO_MODES).optional(),
-  durationSeconds: z.number().int().min(1).max(30).optional(),
+  durationSeconds: z.number().int().min(1).max(MAX_VIDEO_DURATION).optional(),
   resolution: z.string().max(20).optional(),
   audio: z.boolean().optional(),
   promptExtend: z.boolean().optional(),
@@ -169,7 +170,7 @@ export const boardGenerateSchema = z.object({
     seedreamOptions: seedreamOptionsSchema.optional(),
     count: z.number().int().min(1).max(BOARD_LIMITS.maxCount).optional(),
     videoMode: z.enum(BOARD_VIDEO_MODES).optional(),
-    durationSeconds: z.number().int().min(1).max(30).optional(),
+    durationSeconds: z.number().int().min(1).max(MAX_VIDEO_DURATION).optional(),
     resolution: z.string().max(20).optional(),
     aspectRatio: z.string().max(20).optional(),
     ratio: z.string().max(20).optional(),

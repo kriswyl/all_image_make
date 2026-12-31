@@ -248,3 +248,20 @@ export const VIDEO_CAPABILITIES: Record<VideoAdapter, VideoCapability> = {
     supportsSmartDuration: true,
   },
 };
+
+export const HAPPY_WAN = { images: 50, videos: 10, audios: 10, total: 70, maxVideoSeconds: 45, minSeconds: 2 } as const;
+export const MAX_VIDEO_DURATION = Math.max(HAPPY_WAN.maxVideoSeconds, ...Object.values(VIDEO_CAPABILITIES).map(c => c.durations.max));
+export function videoDefaultsFor(adapter: string, model: string) {
+  return happyWan(adapter, model) ? { duration: -1, resolution: "1080P", audio: true } : VIDEO_DEFAULTS[adapter];
+}
+export function happyWan(adapter: string | undefined, model?: string) {
+  return adapter === "wan-video" && model?.toLowerCase() === "happywan";
+}
+export function videoCaps(adapter: VideoAdapter, model?: string): VideoCapability {
+  const caps = VIDEO_CAPABILITIES[adapter];
+  return happyWan(adapter, model) ? { ...caps, label: "HappyWan", maxReferenceImages: HAPPY_WAN.images,
+    durations: { min: 2, max: HAPPY_WAN.maxVideoSeconds, fixed: null, default: -1 }, defaultResolution: "1080P",
+    supportsSeed: false, supportsPromptExtend: false } : caps;
+}
+
+export const CHAT_AUDIO_REFERENCE_GUIDE = `${VIDEO_CAPABILITIES["minimax-video"].label} 的参考音频使用 audioRefs，最多 ${MINIMAX_REFERENCE_LIMITS.audios} 段，需搭配参考图或视频。`;

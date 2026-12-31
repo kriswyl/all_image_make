@@ -129,6 +129,11 @@ export class TaskRunner {
     return () => { this.listeners.delete(listener); };
   }
 
+  announceMcpImport(id: string) {
+    const task = this.db.getTaskView(id);
+    if (task?.viaMcp && task.origin === "upload") this.emitEvent({kind:"finished",task});
+  }
+
   private emitEvent(event: TaskEvent) {
     for (const listener of this.listeners) {
       // 订阅者自己的异常不能反过来把任务跑挂
@@ -198,7 +203,7 @@ export class TaskRunner {
     /** Seedance 参考音频；与参考视频一样，提交前才上传换 URL。 */
     referenceAudioUpload?: ReferenceMediaUpload;
     referenceAudioUploads?: ReferenceMediaUpload[];
-  }, uploads: ReferenceImageUpload[] = [], maskUpload?: MaskImageUpload, libraryScope: "public" | "conversation" = "public", ownerConversationId?: string, agentOperationId?: string): Promise<Task> {
+  }, uploads: ReferenceImageUpload[] = [], maskUpload?: MaskImageUpload, libraryScope: "public" | "conversation" = "public", ownerConversationId?: string, agentOperationId?: string, assignedId?: string): Promise<Task> {
     const channel = this.db.getChannel(input.channelId);
     if (!channel || !channel.enabled) throw new AppError("CHANNEL_NOT_FOUND", "渠道不存在或未启用", 404);
     if (referenceVideoUploadChannelVersion && channel.updatedAt !== referenceVideoUploadChannelVersion) {
@@ -250,7 +255,7 @@ export class TaskRunner {
     // 补默认值要早于落库：落进 tasks.input 的那份才是重试 / 崩溃恢复会重放的
     input.imageSize = resolveImageSize(channel.adapterType, input.imageSize,
       input.bananaOptions?.layers === "svg" ? "2K" : this.db.getSetting("geminiImageSize"));
-    const id = crypto.randomUUID();
+    const id = assignedId ?? crypto.randomUUID();
     const stored = await this.inputFiles.persist(id, input, channel, {
       images: uploads, mask: maskUpload,
       videos: [...(referenceVideoUpload ? [referenceVideoUpload] : []), ...(referenceVideoUploads ?? [])],
@@ -289,7 +294,7 @@ export class TaskRunner {
       if (!preparing()) return;
       for (const stored of storedVideos) {
         const file = await this.inputFiles.readReferenceVideo(stored);
-        const url = await uploadReferenceMedia(channel, this.sessionKeys, file, "video");
+        const url = await uploadReferenceMedia(channel, this.sessionKeys, file, "video", input.model);
         if (this.db.getTaskRow(taskId)?.status !== "validating") return;
         if (channel.adapterType === "kling-video") {
           input.klingVideoMedia = [...(input.klingVideoMedia ?? []), { type: "video", url }];
@@ -746,6 +751,12 @@ export class TaskRunner {
           }
           // 下载失败时会把产物链接带进报错，方便手动打开核对
           const taskInput = JSON.parse(this.db.getTaskRow(localTaskId)?.inputJson ?? "{}") as StoredGenerationInput;
+          if (channel.adapterType === "wan-video" && taskInput.model === "happywan") {
+            const tail = (payload as {output?: {last_frame_url?: unknown}})?.output?.last_frame_url;
+            if (taskInput.wanReturnLastFrame && typeof tail === "string" && /^https?:\/\//i.test(tail)) {
+              chosen.push({ kind: "image", url: tail, mimeType: "image/jpeg", strong: true });
+            }
+          }
           await this.outputFiles.saveResults(localTaskId, chosen, channel, 0, { model: taskInput.model, imageSize: taskInput.imageSize })
             .finally(() => this.archiveOutputs(localTaskId));
           if (this.db.getTaskRow(localTaskId)?.status !== "running") return;

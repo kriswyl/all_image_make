@@ -266,7 +266,7 @@ export function applyBoardOps(db: AppDatabase, boardId: string, ops: BoardOp[]):
         const asset = db.getAsset(op.assetId);
         const task = asset && db.getTaskRow(asset.taskId);
         const linked = asset && db.findBoardAssetRefs(asset.id).some((entry) => entry.boardId === boardId);
-        const isPublic = task?.libraryScope === "public" || (task?.libraryScope === "legacy" && db.listLibraryTaskViews().some((item) => item.id === task.id));
+        const isPublic = task?.libraryScope === "public" || (task?.libraryScope === "legacy" && db.isLibraryTask(task.id));
         if (!asset || (!linked && !isPublic)) throw new AppError("BOARD_ASSET_INVALID", "素材不存在或不属于公共素材库和当前画布", 403);
         if (!asset.mimeType.startsWith(`${node.type}/`)) throw new AppError("BOARD_ASSET_INVALID", "素材类型与节点不匹配", 400);
         allowedAssets.add(asset.id);

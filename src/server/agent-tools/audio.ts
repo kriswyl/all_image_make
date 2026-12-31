@@ -3,25 +3,19 @@ import { assetRef, type GenerateMusicArgs, type GenerateSpeechArgs } from "../..
 import { formatTtsDialogue, TTS_DEFAULT_VOICE, TTS_VOICES } from "../../shared/tts.js";
 import { isSunoSong, MUSIC_MODE_LABELS, musicModeOptions } from "../../shared/suno.js";
 import type { GenerationInput } from "../../shared/types.js";
-import { describeAliasChoice, resolveAlias } from "../capabilities.js";
+import { MODEL_SELECTION_ERROR, describeAliasChoice, resolveChatModel } from "../capabilities.js";
 import type { AssetRow } from "../db.js";
 import { resolveAssetRef } from "./assets.js";
 import { describeError, failResult, okResult, type ToolContext, type ToolOutcome } from "./shared.js";
 
-type AudioPreparationContext = Pick<ToolContext, "db" | "conversation" | "aliases" | "defaultAliases" | "verbatimPrompt" | "strictSubmission">;
+type AudioPreparationContext = Pick<ToolContext, "db" | "conversation" | "aliases" | "defaultAliases" | "verbatimPrompt" | "strictSubmission" | "confirmed">;
 
 export function prepareMusicInput(ctx: AudioPreparationContext, args: GenerateMusicArgs) {
-  let resolution = resolveAlias(ctx.aliases, args.modelHint, "audio", ctx.defaultAliases.music);
+  const music = ctx.aliases.filter(item => item.adapterType === "suno-music");
+  const resolution = resolveChatModel(music, args.modelHint, "audio", ctx.defaultAliases.music, ctx.db.lastUserText?.(ctx.conversation.id), ctx.confirmed);
+  if (!resolution && (args.modelHint || ctx.defaultAliases.music || music.length)) return failResult(MODEL_SELECTION_ERROR, "MUSIC_MODEL_NOT_FOUND");
   if (!resolution) return failResult("还没有可用的音乐渠道，请先到「渠道配置」添加", "NO_MUSIC_CHANNEL");
-  let channel = ctx.db.getChannel(resolution.channelId);
-  // audio 类里现在同时有 Suno 和 TTS：默认音频模型若被设成配音，音乐工具退回第一个 Suno
-  if (channel && channel.adapterType !== "suno-music") {
-    const suno = ctx.aliases.find((item) => item.adapterType === "suno-music");
-    if (suno) {
-      resolution = { ...suno, usedFallback: true, source: "fallback" };
-      channel = ctx.db.getChannel(suno.channelId);
-    }
-  }
+  const channel = ctx.db.getChannel(resolution.channelId);
   if (!channel) return failResult("解析到的音乐渠道不存在", "CHANNEL_NOT_FOUND");
   if (channel.adapterType !== "suno-music") {
     return failResult("audio 类里没有音乐渠道，不能写歌；配旁白请用 generate_speech", "MUSIC_CHANNEL_MISMATCH");
@@ -169,12 +163,8 @@ export function prepareSpeechInput(ctx: AudioPreparationContext, args: GenerateS
   if (!ttsAliases.length) {
     return failResult(`还没有可用的语音渠道，请先到「模型设置」添加「${BRAND.provider.name}-语音」`, "NO_SPEECH_CHANNEL");
   }
-  const hint = args.modelHint?.trim();
-  const requested = hint ? ctx.aliases.find((item) => item.alias === hint) : undefined;
-  if (requested && requested.adapterType !== "gemini-tts") {
-    return failResult(`${hint} 是音乐渠道，不能朗读文本；配音请用语音渠道的 alias`, "SPEECH_CHANNEL_MISMATCH");
-  }
-  const resolution = requested ?? ttsAliases.find((item) => item.alias === ctx.defaultAliases.speech) ?? ttsAliases[0]!;
+  const resolution = resolveChatModel(ttsAliases, args.modelHint, "audio", ctx.defaultAliases.speech, ctx.db.lastUserText?.(ctx.conversation.id), ctx.confirmed);
+  if (!resolution) return failResult(MODEL_SELECTION_ERROR, "SPEECH_CHANNEL_MISMATCH");
   const channel = ctx.db.getChannel(resolution.channelId);
   if (!channel) return failResult("解析到的语音渠道不存在", "CHANNEL_NOT_FOUND");
 

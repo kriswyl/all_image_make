@@ -63,6 +63,21 @@ Midjourney 后续操作单独列出，mj_upscale、mj_variation、mj_reroll。
 | 视频延长 (video-extend) | 0 | 1 | — | 0 | — | 480P、720P、1080P | 可调 | 0 |
 | 参考文件生视频 (file-to-video) | 0 | 0 | — | 0 | — | 480P、720P、1080P | 可调 | 0 |
 
+### happywan
+
+- 时长 2–45 秒，支持智能时长 -1。默认 -1 秒，1080P。
+- 比例 adaptive、21:9、16:9、4:3、1:1、3:4、9:16。对话模式 text-to-video、first-frame、first-last-frame、reference。
+- 工作台入口 prompt、frames、video-edit、video-extend。未配置上传服务时 prompt、frames。
+
+| 模式 | 图片上限 | 视频上限 | 参考视频总秒数上限 | 音频上限 | 合计上限 | 分辨率 | 输出音频 | 未配上传时本地视频上限 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 文生视频 (text-to-video) | 0 | 0 | — | 0 | — | 480P、720P、1080P | 可调 | 0 |
+| 首帧生视频 (first-frame) | 1 | 0 | — | 0 | — | 480P、720P、1080P | 可调 | 0 |
+| 首尾帧生视频 (first-last-frame) | 2 | 0 | — | 0 | — | 480P、720P、1080P | 可调 | 0 |
+| 参考生视频 (reference) | 50 | 10 | 45 | 10 | 70 | 480P、720P、1080P | 可调 | 0 |
+| 视频编辑 (video-edit) | 0 | 1 | — | 0 | — | 480P、720P、1080P | 可调 | 0 |
+| 视频延长 (video-extend) | 0 | 1 | — | 0 | — | 480P、720P、1080P | 可调 | 0 |
+
 ### gemini-omni-1.2-flash
 
 - 时长 3–15 秒。默认 10 秒，720p。
@@ -839,6 +854,7 @@ Midjourney 后续操作单独列出，mj_upscale、mj_variation、mj_reroll。
     "4K",
     "8K"
   ],
+  "guidance": "bananaOptions.transparent 透明背景、googleSearch 搜索。需参考图的 layers：split 拆成多张独立图片（请明确要求独立输出，禁止拼贴），svg 分层 SVG（仅 1K/2K，不用 outputFormat）。拆层只提交一次，不用批量或 count，按实际返回张数报告，单张不算拆分成功。",
   "layers": {
     "requiresImage": true,
     "svgSizes": [
@@ -1696,6 +1712,477 @@ Midjourney 后续操作单独列出，mj_upscale、mj_variation、mj_reroll。
       },
       "audio": true,
       "adaptiveRatio": false,
+      "maxImages": 0,
+      "resolutions": [
+        "480P",
+        "720P",
+        "1080P"
+      ]
+    }
+  ]
+}
+```
+
+</details>
+
+<details>
+<summary>wan-video · happywan</summary>
+
+```json
+{
+  "fields": {
+    "ratio": "param",
+    "duration": "param",
+    "resolution": "param",
+    "audio": "param",
+    "watermark": "param"
+  },
+  "capabilities": {
+    "label": "HappyWan",
+    "maxReferenceImages": 50,
+    "durations": {
+      "min": 2,
+      "max": 45,
+      "fixed": null,
+      "default": -1
+    },
+    "resolutions": [
+      "480P",
+      "720P",
+      "1080P"
+    ],
+    "aspectRatios": [
+      "adaptive",
+      "21:9",
+      "16:9",
+      "4:3",
+      "1:1",
+      "3:4",
+      "9:16"
+    ],
+    "ratioField": "ratio",
+    "supportsPromptExtend": false,
+    "supportsSeed": false,
+    "supportsWatermark": true,
+    "supportsAudio": true,
+    "supportsSmartDuration": true,
+    "defaultResolution": "1080P"
+  },
+  "defaults": {
+    "duration": -1,
+    "resolution": "1080P",
+    "audio": true
+  },
+  "chatModes": [
+    "text-to-video",
+    "first-frame",
+    "first-last-frame",
+    "reference"
+  ],
+  "parameters": {
+    "prompt": {
+      "type": "string",
+      "maxLength": 20000
+    },
+    "duration": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 2,
+          "maximum": 45
+        },
+        {
+          "const": -1
+        }
+      ]
+    },
+    "resolution": {
+      "type": "string",
+      "maxLength": 10
+    },
+    "ratio": {
+      "type": "string",
+      "maxLength": 10
+    },
+    "audio": {
+      "type": "boolean"
+    },
+    "watermark": {
+      "type": "boolean"
+    },
+    "wanOutputFormat": {
+      "type": "string",
+      "enum": [
+        "mp4",
+        "mov"
+      ]
+    },
+    "wanReturnLastFrame": {
+      "type": "boolean"
+    },
+    "wanVideoMode": {
+      "type": "string",
+      "enum": [
+        "text-to-video",
+        "first-frame",
+        "first-last-frame",
+        "reference",
+        "video-edit",
+        "video-extend"
+      ]
+    },
+    "wanVideoMedia": {
+      "maxItems": 70,
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "first_frame",
+              "last_frame",
+              "reference_image",
+              "reference_video",
+              "reference_audio",
+              "file",
+              "link"
+            ]
+          },
+          "url": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 46137344
+          }
+        },
+        "required": [
+          "type",
+          "url"
+        ]
+      }
+    }
+  },
+  "localVideoUploadConfigured": true,
+  "studioModes": [
+    "prompt",
+    "frames",
+    "video-edit",
+    "video-extend"
+  ],
+  "modes": [
+    {
+      "id": "text-to-video",
+      "label": "文生视频",
+      "hint": "仅凭提示词生成，不需要任何素材",
+      "imageSlots": [],
+      "imageRepeatable": false,
+      "acceptsReferenceVideo": false,
+      "needsReferenceVideo": false,
+      "acceptsReferenceAudio": false,
+      "durationEditable": true,
+      "available": true,
+      "localMedia": {
+        "videos": 0,
+        "audios": 0
+      },
+      "audio": true,
+      "adaptiveRatio": false,
+      "maxImages": 0,
+      "resolutions": [
+        "480P",
+        "720P",
+        "1080P"
+      ]
+    },
+    {
+      "id": "first-frame",
+      "label": "首帧生视频",
+      "hint": "上传 1 张图作为视频第一帧",
+      "imageSlots": [
+        "first_frame"
+      ],
+      "imageRepeatable": false,
+      "acceptsReferenceVideo": false,
+      "needsReferenceVideo": false,
+      "acceptsReferenceAudio": false,
+      "durationEditable": true,
+      "available": true,
+      "localMedia": {
+        "videos": 0,
+        "audios": 0
+      },
+      "audio": true,
+      "adaptiveRatio": false,
+      "maxImages": 1,
+      "resolutions": [
+        "480P",
+        "720P",
+        "1080P"
+      ]
+    },
+    {
+      "id": "first-last-frame",
+      "label": "首尾帧生视频",
+      "hint": "第 1 张为首帧，第 2 张为尾帧",
+      "imageSlots": [
+        "first_frame",
+        "last_frame"
+      ],
+      "imageRepeatable": false,
+      "acceptsReferenceVideo": false,
+      "needsReferenceVideo": false,
+      "acceptsReferenceAudio": false,
+      "durationEditable": true,
+      "available": true,
+      "localMedia": {
+        "videos": 0,
+        "audios": 0
+      },
+      "audio": true,
+      "adaptiveRatio": false,
+      "maxImages": 2,
+      "resolutions": [
+        "480P",
+        "720P",
+        "1080P"
+      ]
+    },
+    {
+      "id": "reference",
+      "label": "参考生视频",
+      "hint": "最多 50 张图、10 段视频和 10 段音频",
+      "imageSlots": [
+        "reference_image"
+      ],
+      "imageRepeatable": true,
+      "acceptsReferenceVideo": true,
+      "needsReferenceVideo": false,
+      "acceptsReferenceAudio": true,
+      "durationEditable": true,
+      "available": true,
+      "localMedia": {
+        "videos": 10,
+        "audios": 10,
+        "total": 70,
+        "maxVideoSeconds": 45
+      },
+      "audio": true,
+      "adaptiveRatio": false,
+      "maxImages": 50,
+      "resolutions": [
+        "480P",
+        "720P",
+        "1080P"
+      ]
+    },
+    {
+      "id": "video-edit",
+      "label": "视频编辑",
+      "hint": "对一段视频做风格或内容改写，不支持设置时长",
+      "imageSlots": [],
+      "imageRepeatable": false,
+      "acceptsReferenceVideo": true,
+      "needsReferenceVideo": true,
+      "acceptsReferenceAudio": false,
+      "durationEditable": false,
+      "available": true,
+      "localMedia": {
+        "videos": 1,
+        "audios": 0
+      },
+      "audio": true,
+      "adaptiveRatio": true,
+      "maxImages": 0,
+      "resolutions": [
+        "480P",
+        "720P",
+        "1080P"
+      ]
+    },
+    {
+      "id": "video-extend",
+      "label": "视频延长",
+      "hint": "延长原视频，画幅自适应",
+      "imageSlots": [],
+      "imageRepeatable": false,
+      "acceptsReferenceVideo": true,
+      "needsReferenceVideo": true,
+      "acceptsReferenceAudio": false,
+      "durationEditable": true,
+      "available": true,
+      "localMedia": {
+        "videos": 1,
+        "audios": 0
+      },
+      "audio": true,
+      "adaptiveRatio": true,
+      "maxImages": 0,
+      "resolutions": [
+        "480P",
+        "720P",
+        "1080P"
+      ]
+    }
+  ]
+}
+```
+
+未配置本地上传服务时，以下字段替换上方同名字段。
+
+```json
+{
+  "localVideoUploadConfigured": false,
+  "studioModes": [
+    "prompt",
+    "frames"
+  ],
+  "modes": [
+    {
+      "id": "text-to-video",
+      "label": "文生视频",
+      "hint": "仅凭提示词生成，不需要任何素材",
+      "imageSlots": [],
+      "imageRepeatable": false,
+      "acceptsReferenceVideo": false,
+      "needsReferenceVideo": false,
+      "acceptsReferenceAudio": false,
+      "durationEditable": true,
+      "available": true,
+      "localMedia": {
+        "videos": 0,
+        "audios": 0
+      },
+      "audio": true,
+      "adaptiveRatio": false,
+      "maxImages": 0,
+      "resolutions": [
+        "480P",
+        "720P",
+        "1080P"
+      ]
+    },
+    {
+      "id": "first-frame",
+      "label": "首帧生视频",
+      "hint": "上传 1 张图作为视频第一帧",
+      "imageSlots": [
+        "first_frame"
+      ],
+      "imageRepeatable": false,
+      "acceptsReferenceVideo": false,
+      "needsReferenceVideo": false,
+      "acceptsReferenceAudio": false,
+      "durationEditable": true,
+      "available": true,
+      "localMedia": {
+        "videos": 0,
+        "audios": 0
+      },
+      "audio": true,
+      "adaptiveRatio": false,
+      "maxImages": 1,
+      "resolutions": [
+        "480P",
+        "720P",
+        "1080P"
+      ]
+    },
+    {
+      "id": "first-last-frame",
+      "label": "首尾帧生视频",
+      "hint": "第 1 张为首帧，第 2 张为尾帧",
+      "imageSlots": [
+        "first_frame",
+        "last_frame"
+      ],
+      "imageRepeatable": false,
+      "acceptsReferenceVideo": false,
+      "needsReferenceVideo": false,
+      "acceptsReferenceAudio": false,
+      "durationEditable": true,
+      "available": true,
+      "localMedia": {
+        "videos": 0,
+        "audios": 0
+      },
+      "audio": true,
+      "adaptiveRatio": false,
+      "maxImages": 2,
+      "resolutions": [
+        "480P",
+        "720P",
+        "1080P"
+      ]
+    },
+    {
+      "id": "reference",
+      "label": "参考生视频",
+      "hint": "最多 50 张图、10 段视频和 10 段音频",
+      "imageSlots": [
+        "reference_image"
+      ],
+      "imageRepeatable": true,
+      "acceptsReferenceVideo": true,
+      "needsReferenceVideo": false,
+      "acceptsReferenceAudio": true,
+      "durationEditable": true,
+      "available": true,
+      "localMedia": {
+        "videos": 0,
+        "audios": 10,
+        "total": 70,
+        "maxVideoSeconds": 45
+      },
+      "audio": true,
+      "adaptiveRatio": false,
+      "maxImages": 50,
+      "resolutions": [
+        "480P",
+        "720P",
+        "1080P"
+      ]
+    },
+    {
+      "id": "video-edit",
+      "label": "视频编辑",
+      "hint": "对一段视频做风格或内容改写，不支持设置时长",
+      "imageSlots": [],
+      "imageRepeatable": false,
+      "acceptsReferenceVideo": true,
+      "needsReferenceVideo": true,
+      "acceptsReferenceAudio": false,
+      "durationEditable": false,
+      "available": false,
+      "localMedia": {
+        "videos": 0,
+        "audios": 0
+      },
+      "audio": true,
+      "adaptiveRatio": true,
+      "maxImages": 0,
+      "resolutions": [
+        "480P",
+        "720P",
+        "1080P"
+      ]
+    },
+    {
+      "id": "video-extend",
+      "label": "视频延长",
+      "hint": "延长原视频，画幅自适应",
+      "imageSlots": [],
+      "imageRepeatable": false,
+      "acceptsReferenceVideo": true,
+      "needsReferenceVideo": true,
+      "acceptsReferenceAudio": false,
+      "durationEditable": true,
+      "available": false,
+      "localMedia": {
+        "videos": 0,
+        "audios": 0
+      },
+      "audio": true,
+      "adaptiveRatio": true,
       "maxImages": 0,
       "resolutions": [
         "480P",

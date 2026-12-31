@@ -2,7 +2,7 @@
  * 用户气泡、助手正文、系统提示条、以及流式输出的临时气泡（AGENT_PLAN.md §14）。
  */
 import { AlertCircle, Download, FileText, Film, Info, Maximize2, Music, Play } from "lucide-react";
-import { useMemo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import type { ChatMessage } from "../../shared/agent-types";
 import type { Asset } from "../../shared/types";
 import { api, isTauriRuntime } from "../api";
@@ -118,6 +118,10 @@ export function UserBubble({ message, asset, lookupAsset, onPreview }: {
  * 模型问「你要 A 还是 B」，用户面前只有一句话，得自己把答案再打一遍。
  * 选项本来就在 `plan.args.options` 里存着，渲染出来即可。
  */
+const SettledMarkdown = memo(function SettledMarkdown({ content, components }: { content: string; components: Components }) {
+  return <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>{content}</ReactMarkdown>;
+});
+
 export function AssistantBubble({
   message,
   options = [],
@@ -165,7 +169,7 @@ export function AssistantBubble({
     <div className="chat-row chat-row-assistant">
       {message.content?.trim() ? (
         <div className={`chat-bubble chat-bubble-assistant ${message.status === "error" ? "is-error" : ""}`}>
-          <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>{message.content}</ReactMarkdown>
+          <SettledMarkdown components={components} content={message.content} />
         </div>
       ) : null}
       {options.length ? (

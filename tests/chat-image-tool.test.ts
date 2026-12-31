@@ -49,8 +49,9 @@ function bananaChat(text = "用banana3画拆分", model = "gemini-nano-banana-3"
 }
 
 it.each(["gemini-nano-banana-3", "gemini-nano-banana-3-c"])("%s 原生改图和 legacy 生图从原话识别拆分，保留 8K 和搜索，单张不报多图成功", async model => {
-  const { ctx, create, prepare } = bananaChat(undefined, model);
-  const args = { prompt: "重绘", imageSize: "8K", modelHint: "banana3", imageRefs: ["ref1"], bananaOptions: { googleSearch: true } };
+  const variant = model.endsWith("-c") ? "banana3-c" : "banana3";
+  const { ctx, create, prepare } = bananaChat("用" + variant + "画拆分", model);
+  const args = { prompt: "重绘", imageSize: "8K", modelHint: variant, imageRefs: ["ref1"], bananaOptions: { googleSearch: true } };
   const expected = { imageSize: "8K", bananaOptions: { layers: "split", googleSearch: true } };
   const native = prepare(args);
   expect(native.args).toMatchObject(expected);
@@ -76,7 +77,7 @@ it("分层 SVG 不等于普通 SVG，校验参考图、次数和分辨率", asyn
 });
 
 it("普通 Gemini 不透传 Banana 参数或接受 8K；不把示意图和否定指令当拆层", async () => {
-  const { ctx, create, prepare } = bananaChat();
+  const { ctx, create, prepare } = bananaChat("画拆分示意图");
   const args = { modelHint: ctx.aliases[0]!.alias, prompt: "拆分", bananaOptions: { layers: "split" } };
   expect(prepare(args).args?.bananaOptions).toBeUndefined();
   expect(prepare({ ...args, imageSize: "8K" }).error).toContain("8K");
@@ -97,4 +98,13 @@ it("原生后台任务收口按实际产物报告单张", async () => {
     getNativeMediaConfirmation: () => ({ target: { kind: "image" } }) };
   handleTaskEvent({ db, finishNativeTask } as unknown as Parameters<typeof handleTaskEvent>[0], { task } as Parameters<typeof handleTaskEvent>[1]);
   expect(finishNativeTask.mock.calls[0]?.[3]).toMatchObject({ summary: expect.stringContaining("仅返回 1 张"), assetIds: ["out0"] });
+});
+
+it("用户点名 Banana 3 时，遗漏时按原话解析，冲突时拒绝向其他渠道提交", async () => {
+  const { ctx, create, prepare } = bananaChat("请用banana3画花");
+  expect(prepare({ modelHint: undefined }).args?.modelHint).toBe(ctx.aliases[1]!.alias);
+  const args = { prompt: "花", modelHint: ctx.aliases[0]!.alias };
+  expect(prepare(args).error).toContain("未提交");
+  await generateImage(ctx, generateImageSchema.parse(args), false);
+  expect(create).not.toHaveBeenCalled();
 });

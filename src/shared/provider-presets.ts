@@ -88,7 +88,7 @@ const GEMINI_MODELS = [
   ...BANANA_3_MODELS,
 ];
 const GROK_VIDEO_MODELS = ["grok-imagine-video", "grok-imagine-video-1.5-preview", "grok-imagine-video-1.5"];
-const WAN_VIDEO_MODELS = ["wan3.0-video"];
+const WAN_VIDEO_MODELS = ["wan3.0-video", "happywan"];
 const SEEDANCE_VIDEO_MODELS = ["sd-2.5", "sd-2.0", "sd-2.0-fast", "sd-2.0-mini"];
 const KLING_VIDEO_MODELS = ["kling-3.0", "kling-3.0-turbo", "kling-3.0-omni"];
 const SUNO_MUSIC_MODELS = [SUNO_DAMOBI_MODEL];

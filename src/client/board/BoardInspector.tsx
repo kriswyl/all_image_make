@@ -228,7 +228,7 @@ export function BoardInspector({
   const videoParameterValues = isGenerator && isVideo ? [
     shownRatio === "adaptive" && isMinimaxVideo ? "自适应" : shownRatio || "自动比例",
     node.resolution ?? videoDefaults.resolution,
-    `${node.durationSeconds ?? videoDefaults.duration} 秒`,
+    (node.durationSeconds ?? videoDefaults.duration) === -1 ? "智能时长" : `${node.durationSeconds ?? videoDefaults.duration} 秒`,
     ...(videoCapability?.supportsAudio ? [(node.audio ?? videoDefaults.audio) ? "有声" : "无声"] : []),
   ] : [];
   const mediaReferences: VideoReference[] = upstreamLinks.map((link) => {
@@ -719,12 +719,13 @@ export function BoardInspector({
                             type="number"
                             min={videoCapability?.durations.min ?? 1}
                             max={videoCapability?.durations.max ?? 30}
-                            value={node.durationSeconds ?? videoDefaults.duration}
+                            placeholder={videoDefaults.duration === -1 ? "智能时长" : undefined}
+                            value={node.durationSeconds ?? (videoDefaults.duration === -1 ? "" : videoDefaults.duration)}
                             onChange={(event) => {
                               const value = Number(event.target.value);
                               onUpdateNode(node.id, {
-                                durationSeconds: Number.isFinite(value)
-                                  ? Math.min(videoCapability?.durations.max ?? 30, Math.max(videoCapability?.durations.min ?? 1, value))
+                                durationSeconds: event.target.value !== "" && Number.isFinite(value)
+                                  ? Math.min(videoCapability?.durations.max ?? 30, Math.max(videoCapability?.durations.min ?? 1, Math.round(value)))
                                   : undefined,
                               } as Partial<BoardNode>);
                             }}

@@ -120,7 +120,11 @@ export class TaskInputFiles {
       const mediaLimits = referenceMediaLimits(adapter, input.model, spec);
       let totalDuration = 0;
       for (const upload of videoUploads) {
-        validateReferenceMedia(upload, "video");
+        validateReferenceMedia(upload, "video", adapter === "wan-video" ? input.model : undefined);
+        if (adapter === "wan-video" && input.model === "happywan") {
+          const seconds = referenceVideoDuration(upload.buffer);
+          if (seconds != null && (seconds < 2 || seconds > 45)) throw new AppError("REFERENCE_VIDEO_INVALID", "参考视频时长需为 2–45 秒", 400);
+        }
         if (mediaLimits.maxVideoSeconds) {
           totalDuration += referenceVideoDuration(upload.buffer) ?? 0;
           const error = videoTotalError(mediaLimits, totalDuration);
@@ -210,7 +214,7 @@ export class TaskInputFiles {
     if (!/^[a-f0-9-]{36}-reference(-\d+)?\.(mp4|mov)$/i.test(file.relativePath)) throw new AppError("REFERENCE_VIDEO_INVALID", "参考视频路径无效", 400);
     const fullPath = path.join(this.inputsDir, file.relativePath);
     const stat = await fs.lstat(fullPath).catch(() => null);
-    if (!stat?.isFile() || stat.size > 100 * 1024 * 1024) throw new AppError("REFERENCE_VIDEO_MISSING", "找不到本地参考视频，请重新选择原视频", 400);
+    if (!stat?.isFile() || stat.size > 200 * 1024 * 1024) throw new AppError("REFERENCE_VIDEO_MISSING", "找不到本地参考视频，请重新选择原视频", 400);
     return { buffer: await fs.readFile(fullPath), mimetype: file.mimeType, originalname: file.fileName };
   }
 

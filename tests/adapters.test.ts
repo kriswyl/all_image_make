@@ -308,6 +308,39 @@ describe("adapter request building", () => {
 });
 
 describe("wan video request building", () => {
+  it("不把返回的尾帧当作第二段视频", async () => {
+    const { extractVideoCandidates } = await import("../src/server/adapters.js");
+    expect(extractVideoCandidates({output:{video_url:"https://example.org/v.mp4",last_frame_url:"https://example.org/i.jpg"}}).map(v=>v.url)).toEqual(["https://example.org/v.mp4"]);
+  });
+  it("HappyWan 独立命名，用户只发型号时覆盖万相默认值", async () => {
+    const { buildCapabilityAliases, resolveChatModel } = await import("../src/server/capabilities.js");
+    const aliases = buildCapabilityAliases([{ ...wanVideoChannel, models: ["wan3.0-video", "happywan"] }]);
+    const { matchModelAlias } = await import("../src/shared/model-alias.js");
+    expect(matchModelAlias(aliases, "wan")?.model).toBe("happywan");
+    expect(aliases.find(a => a.model === "happywan")?.alias).toBe("happywan");
+    expect(resolveChatModel(aliases, undefined, "video", "wan-3.0-video", "HappyWan")?.model).toBe("happywan");
+    expect(resolveChatModel(aliases, "wan-3.0-video", "video", undefined, "happywan")).toBeNull();
+    expect(wanBody({ model: "happywan", wanOutputFormat: "mov", wanReturnLastFrame: true }).body.parameters)
+      .toMatchObject({ output_format: "mov", return_last_frame: true });
+  });
+  it("HappyWan 上限独立于万相 3，首尾帧不可混入参考素材", async () => {
+    const { assertVideoModeRequest } = await import("../src/server/video-mode-guard.js");
+    const refs = Array.from({ length: 50 }, () => ({ type: "reference_image" as const, url: "https://example.org/i.jpg" }));
+    const base = { channelId: wanVideoChannel.id, model: "happywan", prompt: "test", duration: 45, wanVideoMode: "reference" as const, wanVideoMedia: refs };
+    expect(() => assertVideoModeRequest(wanVideoChannel, base)).not.toThrow();
+    expect(() => assertVideoModeRequest(wanVideoChannel, {...base, duration:46})).toThrow();
+    expect(() => assertVideoModeRequest(wanVideoChannel, {...base, model:"wan3.0-video"})).toThrow();
+    expect(() => assertVideoModeRequest(wanVideoChannel, {...base, wanVideoMedia:[...refs,refs[0]!]})).toThrow();
+    expect(() => assertVideoModeRequest(wanVideoChannel, {...base, wanVideoMedia:[refs[0]!,{type:"first_frame",url:refs[0]!.url}]})).toThrow();
+  });
+  it("HappyWan 区分参考、自动、编辑和延长", () => {
+    const base = { model: "happywan", duration: 45, ratio: "9:16", seed: 123, promptExtend: true };
+    const ref = wanBody({ ...base, wanVideoMode: "reference", wanVideoMedia: [{type:"reference_image",url:"https://example.org/1.jpg"}] });
+    expect(ref.body.parameters).toEqual({reference_task_type:"reference",duration:45,ratio:"9:16",resolution:"1080P",audio:true,watermark:false,output_format:"mp4",return_last_frame:false});
+    expect(wanBody({model:"happywan"}).body.parameters).toMatchObject({reference_task_type:"auto",duration:-1});
+    expect(wanBody({...base,wanVideoMode:"video-edit"}).body.parameters).toMatchObject({reference_task_type:"edit",duration:-1,ratio:"adaptive"});
+    expect(wanBody({...base,wanVideoMode:"video-extend"}).body.parameters).toMatchObject({reference_task_type:"extend",duration:45,ratio:"adaptive"});
+  });
   function wanBody(input: Partial<Parameters<typeof buildGenerationRequest>[1]>) {
     const request = buildGenerationRequest(wanVideoChannel, {
       channelId: wanVideoChannel.id, model: "wan3.0-video", prompt: "a cat", ...input,

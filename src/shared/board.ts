@@ -1,3 +1,4 @@
+import { MAX_VIDEO_DURATION } from "./video-capabilities.js";
 /**
  * 无限画布（独立自由画布）的共享契约。
  *
@@ -140,7 +141,7 @@ const generationParamShape = {
   outputFormat: z.enum(["png", "jpeg", "webp", "gif"]).optional(),
   moderation: z.enum(["auto", "low"]).optional(),
   videoMode: z.enum(["text-to-video", "first-frame", "first-last-frame", "reference"]).optional(),
-  durationSeconds: z.number().int().min(1).max(30).optional(),
+  durationSeconds: z.number().int().min(1).max(MAX_VIDEO_DURATION).optional(),
   resolution: z.string().max(20).optional(),
   audio: z.boolean().optional(),
   promptExtend: z.boolean().optional(),
@@ -254,7 +255,7 @@ export const configNodeSchema = z.object({
   count: z.number().int().min(1).max(BOARD_LIMITS.maxCount).default(1),
   /** 不填 = 按上游图片的 first-frame / last-frame / reference 角色自动判断 */
   videoMode: z.enum(BOARD_VIDEO_MODES).optional(),
-  durationSeconds: z.number().int().min(1).max(30).optional(),
+  durationSeconds: z.number().int().min(1).max(MAX_VIDEO_DURATION).optional(),
   resolution: z.string().max(20).optional(),
   audio: z.boolean().optional(),
   promptExtend: z.boolean().optional(),

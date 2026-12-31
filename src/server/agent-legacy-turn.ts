@@ -10,7 +10,7 @@ import { observeBoardImages, observeImages } from "./agent-vision.js";
 import type { TurnTrigger } from "./agent.js";
 import type { BrainMessage } from "./brain.js";
 import type { AppDatabase } from "./db.js";
-import { buildCapabilityAliases, resolveAlias } from "./capabilities.js";
+import { buildCapabilityAliases, resolveChatModel } from "./capabilities.js";
 import { SEEDREAM_ADAPTER } from "../shared/seedream.js";
 
 interface LegacyTurnHost {
@@ -258,7 +258,7 @@ export class AgentLegacyTurnRunner {
     const resolvedBatch = resolveBatch(planned.flatMap(call => {
       const count = asNumber(call.args.count) ?? 1;
       if (call.tool !== "generate_image" || !Number.isInteger(count) || count < 2 || count > 8) return [call];
-      const target = resolveAlias(aliases, asString(call.args.modelHint), "image", this.host.defaultAliases().image);
+      const target = resolveChatModel(aliases, asString(call.args.modelHint), "image", this.host.defaultAliases().image, this.host.db.lastUserText?.(conversation.id));
       if (!target || this.host.db.getChannel(target.channelId)?.adapterType !== SEEDREAM_ADAPTER) return [call];
       return Array.from({ length: count }, () => ({ ...call, args: { ...call.args, count: 1, modelHint: target.alias } }));
     }));

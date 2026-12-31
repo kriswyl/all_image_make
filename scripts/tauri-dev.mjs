@@ -8,9 +8,11 @@ const backend = spawn(npm, ["run", "dev:server"], {
   env,
   shell: process.platform === "win32",
 });
-const web = spawn(npm, ["run", "dev:web"], {
+const webEnv = { ...env };
+delete webEnv.CHATCANVAS_MCP_ADMIN;
+const web = spawn(npm, ["run", "dev:web", "--", "--strictPort"], {
   stdio: "inherit",
-  env,
+  env: webEnv,
   shell: process.platform === "win32",
 });
 

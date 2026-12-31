@@ -1,3 +1,4 @@
+import { videoCaps } from "../../shared/video-capabilities.js";
 import { SelectField } from "../ui/SelectMenu";
 /**
  * 确认卡片（AGENT_PLAN.md §13.5）。
@@ -54,7 +55,7 @@ export function ConfirmCard({
    * 卡片却给它摆出「1–30 秒」和「带音频」——用户在卡片上改的每个字都可能让上游报错。
    */
   const caps = isVideo && preview.adapterType
-    ? VIDEO_CAPABILITIES[preview.adapterType as VideoAdapter]
+    ? videoCaps(preview.adapterType as VideoAdapter, preview.model)
     : undefined;
   const durations = caps?.durations ?? { min: 1, max: 30, fixed: null, default: 5 };
   // 当前值不在档位表里（换了渠道、大脑写了个不常规的值）也要留一项，否则一进卡片就被悄悄改掉
@@ -62,7 +63,7 @@ export function ConfirmCard({
     ? [...caps.resolutions, ...(preview.resolution && !caps.resolutions.includes(preview.resolution) ? [preview.resolution] : [])]
     : [];
 
-  const [duration, setDuration] = useState(String(preview.duration ?? args.duration ?? durations.default));
+  const [duration, setDuration] = useState(String(preview.duration ?? args.duration ?? (durations.default === -1 ? "" : durations.default)));
   const [resolution, setResolution] = useState(preview.resolution ?? args.resolution ?? "");
   const [audio, setAudio] = useState<boolean>(preview.audio ?? args.audio ?? false);
   const [promptExtend, setPromptExtend] = useState<boolean>(preview.promptExtend ?? args.promptExtend ?? true);
@@ -163,7 +164,7 @@ export function ConfirmCard({
                   <input type="text" value={`${durations.fixed} 秒（固定）`} disabled />
                 ) : (
                   <input
-                    type="number" min={durations.min} max={durations.max} step={1} value={duration}
+                    type="number" min={durations.min} max={durations.max} step={1} placeholder={durations.default === -1 ? "智能时长" : undefined} value={duration}
                     onChange={(event) => setDuration(event.target.value)} disabled={busy}
                   />
                 )}

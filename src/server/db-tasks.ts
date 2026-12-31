@@ -63,7 +63,7 @@ export type LibraryTaskQuery = { limit: number; offset: number; query: string; k
 export class TaskRepository {
   constructor(
     private readonly db: DatabaseSync,
-    private readonly assets: Pick<AssetRepository, "listAssets" | "assetView">,
+    private readonly assets: Pick<AssetRepository, "listAssets" | "assetView" | "assetsByTask">,
   ) {}
 
   /** 任务品类：和前后端共用同一份规则，避免「历史页和清空接口各判各的」 */
@@ -216,14 +216,12 @@ export class TaskRepository {
   }
 
   listTaskViews(limit = 40): Task[] {
-    return this.listTaskRows(limit).map((task) => this.taskView(task));
+    const tasks = this.listTaskRows(limit);
+    const assets = this.assets.assetsByTask(tasks.map(t => t.id));
+    return tasks.map(task => this.taskView(task, assets.get(task.id) ?? []));
   }
 
-  listLibraryTaskViews(options?: LibraryTaskQuery): Task[] {
-    const videoTypes = VIDEO_ADAPTER_TYPES.map((value) => `'${value}'`).join(",");
-    const audioTypes = AUDIO_ADAPTER_TYPES.map((value) => `'${value}'`).join(",");
-    const kindSql = `(CASE WHEN channels.adapter_type IN (${videoTypes}) THEN 'video' WHEN channels.adapter_type IN (${audioTypes}) THEN 'audio' WHEN channels.adapter_type IS NOT NULL THEN 'image' WHEN EXISTS (SELECT 1 FROM assets k WHERE k.task_id = tasks.id AND k.mime_type LIKE 'audio/%') THEN 'audio' WHEN EXISTS (SELECT 1 FROM assets k WHERE k.task_id = tasks.id AND k.mime_type LIKE 'video/%') THEN 'video' ELSE 'image' END)`;
-    const query = options?.query.trim().toLowerCase() ?? "";
+  private libraryVisibility(kindSql = "0", options?: LibraryTaskQuery) {
     const hasChatMessage = `EXISTS (SELECT 1 FROM messages m JOIN conversations c ON c.id = m.conversation_id
       LEFT JOIN assets a ON a.id = m.asset_id WHERE c.kind = 'chat' AND COALESCE(m.tool_name, '') <> '${CONVERSATION_ASSET_LINK}'
         AND (m.task_id = tasks.id OR a.task_id = tasks.id))`;
@@ -235,11 +233,7 @@ export class TaskRepository {
       ))
       OR (tasks.library_scope = 'legacy' AND ${hasChatMessage})
     ))` : "0";
-    const rows = this.db.prepare(`
-      SELECT tasks.*, COALESCE(channels.name, '已删除渠道') AS channel_name,
-             channels.adapter_type AS channel_adapter_type, CASE WHEN ${chatTask} THEN 'chat' END AS history_source
-      FROM tasks LEFT JOIN channels ON channels.id = tasks.channel_id
-      WHERE (tasks.library_scope = 'public' OR ${chatTask} OR (tasks.library_scope = 'legacy' AND (
+    const visible = `(tasks.library_scope = 'public' OR ${chatTask} OR (tasks.library_scope = 'legacy' AND (
         EXISTS (SELECT 1 FROM board_tasks bt WHERE bt.task_id = tasks.id)
         OR EXISTS (SELECT 1 FROM assets a JOIN board_assets ba ON ba.asset_id = a.id WHERE a.task_id = tasks.id)
         OR (tasks.origin = 'upload' AND tasks.prompt = '无限画布上传')
@@ -249,14 +243,34 @@ export class TaskRepository {
           AND NOT EXISTS (SELECT 1 FROM conversation_characters c WHERE c.task_id = tasks.id OR c.asset_id IN (SELECT id FROM assets WHERE task_id = tasks.id))
           AND NOT EXISTS (SELECT 1 FROM conversation_scenes s WHERE s.task_id = tasks.id OR s.asset_id IN (SELECT id FROM assets WHERE task_id = tasks.id))
         )
-      )))
+      )))`;
+    return { visible, chatTask };
+  }
+
+  isLibraryTask(id: string) {
+    const { visible } = this.libraryVisibility();
+    return Boolean(this.db.prepare(`SELECT 1 FROM tasks WHERE tasks.id = ? AND ${visible}`).get(id));
+  }
+
+  listLibraryTaskViews(options?: LibraryTaskQuery): Task[] {
+    const videoTypes = VIDEO_ADAPTER_TYPES.map((value) => `'${value}'`).join(",");
+    const audioTypes = AUDIO_ADAPTER_TYPES.map((value) => `'${value}'`).join(",");
+    const kindSql = `(CASE WHEN channels.adapter_type IN (${videoTypes}) THEN 'video' WHEN channels.adapter_type IN (${audioTypes}) THEN 'audio' WHEN channels.adapter_type IS NOT NULL THEN 'image' WHEN EXISTS (SELECT 1 FROM assets k WHERE k.task_id = tasks.id AND k.mime_type LIKE 'audio/%') THEN 'audio' WHEN EXISTS (SELECT 1 FROM assets k WHERE k.task_id = tasks.id AND k.mime_type LIKE 'video/%') THEN 'video' ELSE 'image' END)`;
+    const query = options?.query.trim().toLowerCase() ?? "";
+    const { visible, chatTask } = this.libraryVisibility(kindSql, options);
+    const rows = this.db.prepare(`
+      SELECT tasks.*, COALESCE(channels.name, '已删除渠道') AS channel_name,
+             channels.adapter_type AS channel_adapter_type, CASE WHEN ${chatTask} THEN 'chat' END AS history_source
+      FROM tasks LEFT JOIN channels ON channels.id = tasks.channel_id
+      WHERE ${visible}
       AND (? = 'all' OR ${kindSql} = ?)
       AND (? <> 'records' OR tasks.origin = 'generate')
       AND (? <> 'assets' OR EXISTS (SELECT 1 FROM assets a WHERE a.task_id = tasks.id))
       AND (? = '' OR instr(lower(tasks.prompt || ' ' || tasks.model || ' ' || COALESCE(channels.name, '')), ?) > 0 OR EXISTS (SELECT 1 FROM assets a WHERE a.task_id = tasks.id AND instr(lower(a.file_name || ' ' || a.title), ?) > 0))
       ORDER BY tasks.created_at DESC, tasks.id DESC LIMIT ? OFFSET ?
     `).all(options?.kind ?? "all", options?.kind ?? "all", options?.mode ?? "all", options?.mode ?? "all", query, query, query, options?.limit ?? -1, options?.offset ?? 0) as DbRow[];
-    return rows.map(row => ({ ...this.taskView(this.taskFromRow(row)), ...(row.history_source === "chat" ? { historySource: "chat" as const } : {}) }));
+    const assets = this.assets.assetsByTask(rows.map(row => String(row.id)));
+    return rows.map(row => ({ ...this.taskView(this.taskFromRow(row), assets.get(String(row.id)) ?? []), ...(row.history_source === "chat" ? { historySource: "chat" as const } : {}) }));
   }
 
   collectInputImagePaths(id: string): string[] {
@@ -274,7 +288,7 @@ export class TaskRepository {
     return [...new Set([...paths, ...collectInlineVideoImagePaths(input)])];
   }
 
-  private taskView(task: TaskRow): Task {
+  private taskView(task: TaskRow, assets = this.assets.listAssets(task.id)): Task {
     const input = parseJson<Record<string, unknown>>(task.inputJson, {});
     const effectiveParameters = parseJson<Record<string, unknown> | null>(task.effectiveJson, null);
     // 工作台也要「看得见」（需求.md 问题 1 D）：核对用的是任务自己落库的两份原料——
@@ -288,7 +302,7 @@ export class TaskRepository {
       ? auditParameters(task.channelAdapterType, input, effectiveParameters)
       : [];
     return {
-      id: task.id, origin: task.origin, channelId: task.channelId, channelName: task.channelAdapterType && task.channelName ? configuredChannelName(task.channelName, task.channelAdapterType) : task.channelName ?? "已删除渠道", model: task.model, prompt: task.prompt,
+      id: task.id, origin: task.origin, ...(task.agentOperationId?.startsWith("mcp:") && { viaMcp: true }), channelId: task.channelId, channelName: task.channelAdapterType && task.channelName ? configuredChannelName(task.channelName, task.channelAdapterType) : task.channelName ?? "已删除渠道", model: task.model, prompt: task.prompt,
       status: task.status, progress: task.progress, effectiveParameters,
       // 列表使用脱敏快照。历史素材由复用入口单独读取。
       inputParameters,
@@ -297,7 +311,7 @@ export class TaskRepository {
       ...(canRecoverVideoSubmission(task) ? { canRecoverVideo: true } : {}),
       ...(task.remoteTaskId ? { upstreamTaskId: task.remoteTaskId } : {}),
       ...(task.remoteMeta ? { remoteMeta: parseJson<NonNullable<Task["remoteMeta"]>>(task.remoteMeta, {}) } : {}),
-      assets: this.assets.listAssets(task.id).map((asset) => this.assets.assetView(asset)),
+      assets: assets.map((asset) => this.assets.assetView(asset)),
       createdAt: task.createdAt, startedAt: task.startedAt, finishedAt: task.finishedAt,
     };
   }

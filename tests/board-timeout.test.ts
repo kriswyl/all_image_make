@@ -52,6 +52,25 @@ describe("画布超时换算", () => {
     expect(resolveBoardTimeoutMs("video", 0)).toBe(800_000);
   });
 
+  it("HappyWan 画布视频与配置节点可保存重读，生成覆盖和模板支持 45 秒", async () => {
+    const { boardDocSchema, BOARD_DOC_VERSION } = await import("../src/shared/board");
+    const { boardGenerateSchema } = await import("../src/shared/board-ops");
+    const { templateConfigSchema } = await import("../src/shared/canvas-template");
+    const now = new Date().toISOString();
+    const base = { x: 0, y: 0, width: 300, height: 200, title: "video", createdAt: now, updatedAt: now, model: "happywan" };
+    for (const durationSeconds of [30, 31, 45, 46]) {
+      const doc = { version: BOARD_DOC_VERSION, nextRef: 3, edges: [], nodes: [
+        { ...base, id: "node-n1", ref: "n1", type: "config", mode: "video", durationSeconds },
+        { ...base, id: "node-n2", ref: "n2", type: "video", assetId: null, durationSeconds },
+      ] };
+      const result = boardDocSchema.safeParse(JSON.parse(JSON.stringify(doc)));
+      if (durationSeconds <= 45) expect(result.error).toBeUndefined();
+      expect(result.success).toBe(durationSeconds <= 45);
+      expect(boardGenerateSchema.safeParse({ nodeRef: "n1", overrides: { durationSeconds } }).success).toBe(durationSeconds <= 45);
+      expect(templateConfigSchema.shape.durationSeconds.safeParse(durationSeconds).success).toBe(durationSeconds <= 45);
+    }
+  });
+
   it("配置节点的 timeoutSeconds 走 schema 校验，越界值不收", () => {
     const base = {
       id: "node-n1", ref: "n1", type: "config", x: 0, y: 0, width: 300, height: 200,

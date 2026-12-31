@@ -1,4 +1,4 @@
-import { GEMINI_IMAGE_RATIOS, geminiSizes } from "./gemini-image.js";
+import { BANANA_GUIDE, GEMINI_IMAGE_RATIOS, geminiSizes } from "./gemini-image.js";
 import { OPENAI_SIZE_PRESETS } from "./image-sizes.js";
 import { IMAGE_COMPLEXITIES } from "./gpt-image-parameters.js";
 import { SEEDREAM_SIZES, SEEDREAM_RATIOS, SEEDREAM_DEFAULT_SIZE, SEEDREAM_DEFAULT_WATERMARK, SEEDREAM_SIZE_HINT, isSeedream55 } from "./seedream.js";
@@ -21,12 +21,17 @@ function parameters(fields: object, extra: Key[]) {
 }
 
 export function creativeModel(adapter: AdapterType, model: string, upload = true) {
-  const fields = CHANNEL_FIELD_SUPPORT[adapter] ?? {};
+  const fields = { ...CHANNEL_FIELD_SUPPORT[adapter] };
   if (isVideoAdapterType(adapter)) {
     const { studioModes, ...video } = videoOptions(adapter, model, upload)!;
     const input = videoInputFields(adapter);
     const extra: Key[] = input ? [input.mode, input.media] : ["referenceImages"];
     if (adapter === "kling-video") extra.push("klingCharacterOrientation", "klingMultiShot");
+    if (adapter === "wan-video" && model === "happywan") {
+      extra.push("wanOutputFormat", "wanReturnLastFrame");
+      delete fields.seed;
+      delete fields.promptExtend;
+    }
     const modes = allVideoModes(adapter, model);
     const fallback = studioAssetSpec(adapter, model);
     if (!modes.length && fallback) modes.push(fallback);
@@ -39,6 +44,7 @@ export function creativeModel(adapter: AdapterType, model: string, upload = true
       schema.duration = caps.supportsSmartDuration ? { anyOf: [duration, { const: -1 }] } : duration;
     }
     if (input && schema[input.mode]) schema[input.mode]!.enum = modes.map(mode => mode.id);
+    if (schema.wanVideoMedia && model !== "happywan") schema.wanVideoMedia.maxItems = 20;
     if (schema.seedanceVideoMedia) schema.seedanceVideoMedia.maxItems = seedanceLimits(model).maxTotal;
     return { fields, ...video, parameters: schema, localVideoUploadConfigured: upload,
       studioModes: studioModes.map(mode => mode.id),
@@ -71,7 +77,7 @@ export function creativeModel(adapter: AdapterType, model: string, upload = true
     }
     return { fields, parameters: schema, maxImages: opts.references.max, maskImages: opts.mask?.max,
       ...(adapter === "gemini-content" && { ratios: GEMINI_IMAGE_RATIOS, imageSizes: opts.imageSizes }),
-      ...(opts.banana && { layers: { requiresImage: true, svgSizes: geminiSizes(true, { layers: "svg" }) } }),
+      ...(opts.banana && { guidance: BANANA_GUIDE, layers: { requiresImage: true, svgSizes: geminiSizes(true, { layers: "svg" }) } }),
       ...(adapter === "seedream-image" && { ratios: SEEDREAM_RATIOS, imageSizes: SEEDREAM_SIZES,
         customSize: SEEDREAM_SIZE_HINT, defaults: { imageSize: SEEDREAM_DEFAULT_SIZE, watermark: SEEDREAM_DEFAULT_WATERMARK },
         ...(opts.seedream && { layerRules: { references: 1, background: false, transparentRequiresPng: true,

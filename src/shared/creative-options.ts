@@ -4,7 +4,7 @@ import { imageReferenceLimit } from "./image-reference-limits.js";
 import { supportsBanana3, geminiSizes, type BananaOptions } from "./gemini-image.js";
 import { supportsSeedreamOptions } from "./seedream.js";
 import { supportsGptImageComplexity, STANDARD_IMAGE_QUALITIES, EXTENDED_IMAGE_QUALITIES } from "./gpt-image-parameters.js";
-import { VIDEO_CAPABILITIES, VIDEO_DEFAULTS } from "./video-capabilities.js";
+import { VIDEO_CAPABILITIES, videoCaps, videoDefaultsFor } from "./video-capabilities.js";
 import { isVideoAdapterType, referenceMediaLimits, supportedVideoModes, videoModesFor } from "./video-modes.js";
 import { TTS_DEFAULT_VOICE, TTS_VOICES, TTS_LANGUAGES, TTS_SPEAKERS, TTS_STYLE_PRESETS } from "./tts.js";
 import type { AdapterType } from "./types.js";
@@ -23,13 +23,14 @@ export function imageOptions(adapter: AdapterType | undefined, model: string, op
   };
 }
 
+
 export function videoOptions(adapter: string | undefined, model: string, upload = true) {
   if (!isVideoAdapterType(adapter)) return null;
   return {
     capabilities: adapter === "seedance-video"
       ? { ...VIDEO_CAPABILITIES[adapter], maxReferenceImages: seedanceLimits(model).maxImages }
-      : VIDEO_CAPABILITIES[adapter],
-    defaults: VIDEO_DEFAULTS[adapter],
+      : videoCaps(adapter, model),
+    defaults: videoDefaultsFor(adapter, model),
     chatModes: supportedVideoModes(adapter, model),
     studioModes: videoModesFor(adapter, model).filter(spec =>
       !spec.needsReferenceVideo || referenceMediaLimits(adapter, model, spec, upload).videos > 0),

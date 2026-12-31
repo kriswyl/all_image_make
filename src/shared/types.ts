@@ -332,6 +332,8 @@ export interface GenerationInput {
   promptExtend?: boolean;
   watermark?: boolean;
   /** 万相视频生成模式（仅万相需要） */
+  wanOutputFormat?: "mp4" | "mov";
+  wanReturnLastFrame?: boolean;
   wanVideoMode?: WanVideoMode;
   /** 万相视频媒体素材（仅万相需要，替代 referenceImages） */
   wanVideoMedia?: VideoMediaInput[];
@@ -423,6 +425,7 @@ export interface ImageBatchResult {
 
 export interface Task {
   id: string;
+  viaMcp?: boolean;
   origin?: "generate" | "upload";
   historySource?: "chat";
   channelId: string;

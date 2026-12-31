@@ -213,6 +213,29 @@ export function BoardCanvas({
     [collapsedNodeIds, nodes],
   );
   const visibleNodeIds = useMemo(() => new Set(visibleNodes.map((node) => node.id)), [visibleNodes]);
+  const selectedIds = useMemo(() => new Set(board.selection), [board.selection]);
+  const edgeIndex = useMemo(() => {
+    const index = new Map<string, NonNullable<typeof doc>["edges"]>();
+    for (const edge of doc?.edges ?? []) {
+      for (const id of [edge.source, edge.target]) {
+        const list = index.get(id);
+        if (list) list.push(edge);
+        else index.set(id, [edge]);
+      }
+    }
+    return index;
+  }, [doc?.edges]);
+  const linkedCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const group of imageResults.results.values()) {
+      const linked = new Set<string>();
+      for (const id of group.ids) {
+        if (id !== group.primaryId) for (const edge of edgeIndex.get(id) ?? []) linked.add(edge.id);
+      }
+      counts.set(group.owner.id, linked.size);
+    }
+    return counts;
+  }, [imageResults, edgeIndex]);
   const renderedNodes = useMemo(() => {
     const renderable = nodes.filter((node) => {
       const batch = imageResults.results.get(imageResults.owners.get(node.id) ?? "");
@@ -227,9 +250,26 @@ export function BoardCanvas({
     return renderable.filter((node) => {
       const batch = imageResults.results.get(imageResults.owners.get(node.id) ?? "");
       return rectsIntersect(batch?.bounds ?? node, area)
-        || (batch ? batch.ids.some((id) => board.selection.includes(id)) : board.selection.includes(node.id));
+        || (batch ? batch.ids.some((id) => selectedIds.has(id)) : selectedIds.has(node.id));
     });
-  }, [nodes, imageResults, collapsedNodeIds, hiddenByGroup, viewport, size, board.selection]);
+  }, [nodes, imageResults, collapsedNodeIds, hiddenByGroup, viewport, size, selectedIds]);
+  const renderedGroups = useMemo(() => {
+    const members = new Map<string, typeof renderedNodes>();
+    for (const node of renderedNodes) {
+      const owner = imageResults.owners.get(node.id);
+      if (!owner) continue;
+      const list = members.get(owner);
+      if (list) list.push(node);
+      else members.set(owner, [node]);
+    }
+    return members;
+  }, [renderedNodes, imageResults]);
+  const [previewScale, setPreviewScale] = useState(viewport.scale);
+  useEffect(() => {
+    if (!workspaceActive || previewScale === viewport.scale) return;
+    const timer = setTimeout(() => setPreviewScale(viewport.scale), 120);
+    return () => clearTimeout(timer);
+  }, [workspaceActive, viewport.scale, previewScale]);
   const settingsNode = board.selection.length === 1 && visibleNodeIds.has(board.selection[0])
     ? nodeMap.get(board.selection[0])
     : undefined;
@@ -300,7 +340,7 @@ export function BoardCanvas({
   const { contentBounds, minimapBounds, minimapLayout } = useBoardMinimap(minimapNodes, viewport, size);
   const changeResultLayout = useCallback((group: CanvasImageResultGroup, expanded: boolean, layout = group.layout) => {
     if (!expanded) {
-      if (group.ids.some((id) => id !== group.primaryId && board.selection.includes(id))) board.setSelection([group.primaryId]);
+      if (group.ids.some((id) => id !== group.primaryId && selectedIds.has(id))) board.setSelection([group.primaryId]);
       setBlockedBatch(null);
       board.setImageResultsExpanded(group.owner.id, false);
       return undefined;
@@ -676,17 +716,30 @@ export function BoardCanvas({
     try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* 忽略 */ }
   };
 
+  const panFrame = useRef<number | null>(null);
+  const pendingPan = useRef<{ x: number; y: number } | null>(null);
+  const flushPan = () => {
+    if (panFrame.current !== null) cancelAnimationFrame(panFrame.current);
+    panFrame.current = null;
+    const point = pendingPan.current;
+    pendingPan.current = null;
+    if (point) setViewport(current => ({ ...current, ...point }));
+  };
+  useLayoutEffect(() => () => {
+    if (panFrame.current !== null) cancelAnimationFrame(panFrame.current);
+    panFrame.current = null;
+    pendingPan.current = null;
+    panRef.current = null;
+  }, [view?.id, workspaceActive]);
+  useEffect(() => { if (!workspaceActive) setDragging(false); }, [workspaceActive]);
   const moveCanvasPointer = (event: ReactPointerEvent<HTMLDivElement>) => {
     const pan = panRef.current;
     if (pan && pan.pointerId === event.pointerId) {
       const dx = event.clientX - pan.startX;
       const dy = event.clientY - pan.startY;
       if (!pan.moved && Math.abs(dx) + Math.abs(dy) >= 3) pan.moved = true;
-      board.setViewport({
-        ...viewport,
-        x: pan.originX + dx,
-        y: pan.originY + dy,
-      });
+      pendingPan.current = { x: pan.originX + dx, y: pan.originY + dy };
+      panFrame.current ??= requestAnimationFrame(flushPan);
       return;
     }
     const current = marqueeRef.current;
@@ -704,6 +757,7 @@ export function BoardCanvas({
     }
     if (panRef.current && panRef.current.pointerId === event.pointerId) {
       const pan = panRef.current;
+      flushPan();
       panRef.current = null;
       setDragging(false);
       if (pan.clearOnClick && !pan.moved) {
@@ -987,8 +1041,8 @@ export function BoardCanvas({
     return source && target && source !== target ? edgePath(source, target) : "";
   };
   useImageResultMotion(containerRef, view?.id, imageResults.results, (positions, changed) => {
-    for (const edge of doc?.edges ?? []) {
-      if (!changed.has(edge.source) && !changed.has(edge.target)) continue;
+    const touched = new Set([...changed].flatMap(id => edgeIndex.get(id) ?? []));
+    for (const edge of touched) {
       const d = pathForEdge(edge, positions);
       for (const path of edgeElements.current.get(edge.id)?.querySelectorAll("path") ?? []) path.setAttribute("d", d);
     }
@@ -1004,7 +1058,7 @@ export function BoardCanvas({
     if (target.closest(".board-canvas-controls, .board-minimap, .board-add-menu, .board-context-menu")) return;
     if (target.closest("[data-board-group], .board-group-frame")) return;
     const nodeId = target.closest<HTMLElement>("[data-board-node-id]")?.getAttribute("data-board-node-id");
-    if (nodeId && !board.selection.includes(nodeId)) board.setSelection([nodeId]);
+    if (nodeId && !selectedIds.has(nodeId)) board.setSelection([nodeId]);
     const world = toWorld(event.clientX, event.clientY);
     setAddMenuOpen(false);
     setContextMenu({
@@ -1025,7 +1079,7 @@ export function BoardCanvas({
   };
 
   const renderNode = (node: BoardNode, group?: CanvasImageResultGroup, linked = 0, groupSelected = false) => {
-    const selected = !groupSelected && board.selection.includes(node.id);
+    const selected = !groupSelected && selectedIds.has(node.id);
     const asset = (node.type === "image" || node.type === "video" || node.type === "audio") && node.assetId
       ? assets.get(node.assetId) ?? null
       : null;
@@ -1094,7 +1148,7 @@ export function BoardCanvas({
           configConnections={configConnections.get(node.id)}
           configModel={node.type === "config" ? describeConfigModel?.(node) : undefined}
           imageGroup={imageGroup}
-          imageDisplay={imageVisible && Math.max(node.width, node.height) * viewport.scale > 512 ? "preview"
+          imageDisplay={imageVisible && Math.max(node.width, node.height) * previewScale > 512 ? "preview"
             : imageVisible ? "thumbnail" : workspaceActive ? "offscreen" : "hidden"}
           onImageLoad={readImageDimensions}
           onStartEdit={() => { board.setSelection([node.id]); setEditingTextId(node.id); }}
@@ -1261,13 +1315,12 @@ export function BoardCanvas({
 
         {renderedNodes.filter((node) => !imageResults.owners.has(node.id)).map((node) => renderNode(node))}
         {[...imageResults.results.values()].map((group) => {
-          const members = renderedNodes.filter((node) => imageResults.owners.get(node.id) === group.owner.id);
+          const members = renderedGroups.get(group.owner.id) ?? [];
           if (!members.length) return null;
           const boundary = group.bounds;
-          const groupSelected = group.expanded && group.ids.every((id) => board.selection.includes(id));
+          const groupSelected = group.expanded && group.ids.every((id) => selectedIds.has(id));
           const footprint = imageResultFootprint(group);
-          const linked = doc.edges.filter((edge) => [edge.source, edge.target].some((id) =>
-            id !== group.primaryId && group.ids.includes(id))).length;
+          const linked = linkedCounts.get(group.owner.id) ?? 0;
           return (
             <section key={group.owner.id} className="board-image-result-group" aria-label={group.owner.title || "图片结果组"}
               data-image-result-group={group.owner.id} data-expanded={group.expanded}>
@@ -1386,7 +1439,7 @@ export function BoardCanvas({
           <span>已选 {board.selection.length} 项</span>
           <button type="button" className="secondary-button compact" onClick={() => board.createGroup(board.selection)}><Ungroup size={13} />编组</button>
           <button type="button" className="secondary-button compact" onClick={() => {
-            const selected = nodes.filter(({ id }) => board.selection.includes(id));
+            const selected = nodes.filter(({ id }) => selectedIds.has(id));
             const left = Math.min(...selected.map(({ x }) => x));
             board.moveNodes(selected.map(({ id, y }) => ({ id, x: left, y })));
           }}>左对齐</button>

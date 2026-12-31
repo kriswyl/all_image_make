@@ -1,3 +1,4 @@
+import { videoCaps } from "./video-capabilities.js";
 import { directInputLinks, type BoardDoc, type BoardEdgeRole, type BoardVideoMode, type ConfigBoardNode, type ImageBoardNode } from "./board.js";
 import { VIDEO_CAPABILITIES, videoModeLabel, type ConversationVideoMode, type VideoAdapter } from "./video-capabilities.js";
 import type { ConversationVideoRole } from "./agent-types.js";
@@ -79,7 +80,7 @@ export function resolveBoardVideoSelection(input: {
   }
 
   const adapter = input.adapterType as VideoAdapter;
-  const capability = VIDEO_CAPABILITIES[adapter];
+  const capability = videoCaps(adapter, input.model);
   if (!capability) return { error: "当前模型不是视频模型，请换一个视频渠道" };
   const supported = supportedVideoModes(input.adapterType, input.model);
   const cap = maxImagesForMode(adapter, input.model ?? "", "reference");

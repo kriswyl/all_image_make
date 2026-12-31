@@ -6,7 +6,7 @@ import type { GenerationInput } from "../../shared/types.js";
 import { imageReferenceCountError, MAX_IMAGE_GENERATION_REFERENCES } from "../../shared/image-reference-limits.js";
 import { normalizeAgentImageDimensions } from "../../shared/image-sizes.js";
 import { SEEDREAM_ADAPTER, seedreamOptionsError } from "../../shared/seedream.js";
-import { describeAliasChoice, resolveAlias } from "../capabilities.js";
+import { MODEL_SELECTION_ERROR, describeAliasChoice, resolveChatModel } from "../capabilities.js";
 import type { AppDatabase, AssetRow } from "../db.js";
 import { auditParameters, isParameterRejection, planParameterSalvage } from "../diagnose.js";
 import { AppError, type ReferenceImageUpload } from "../tasks.js";
@@ -64,7 +64,8 @@ export async function generateImage(
   args: GenerateImageArgs & Partial<EditImageArgs>,
   isEdit: boolean,
 ): Promise<ToolOutcome> {
-  const resolution = resolveAlias(ctx.aliases, args.modelHint, "image", ctx.defaultAliases.image);
+  const resolution = resolveChatModel(ctx.aliases, args.modelHint, "image", ctx.defaultAliases.image, ctx.db.lastUserText?.(ctx.conversation.id), ctx.confirmed);
+  if (!resolution && (args.modelHint || ctx.defaultAliases.image || ctx.aliases.some(a => a.kind === "image"))) return failResult(MODEL_SELECTION_ERROR, "IMAGE_MODEL_NOT_FOUND");
   if (!resolution) return failResult("还没有可用的生图渠道，请先到「渠道配置」添加", "NO_IMAGE_CHANNEL");
   const channel = ctx.db.getChannel(resolution.channelId);
   if (!channel) return failResult("解析到的生图渠道不存在", "CHANNEL_NOT_FOUND");

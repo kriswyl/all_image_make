@@ -4,7 +4,7 @@
  * 这里不碰 SSE，也不执行工具；`agent.ts` 只负责决定何时调用。
  */
 import type { AppDatabase } from "./db.js";
-import { buildCapabilityAliases, resolveAlias } from "./capabilities.js";
+import { buildCapabilityAliases, resolveChatModel } from "./capabilities.js";
 import { supportsVideoReferenceImageUpload } from "../shared/video-reference-image-policy.js";
 import type { VideoSelection } from "./agent-tools.js";
 import { asBool, asNumber, asString } from "./agent-plan.js";
@@ -105,15 +105,20 @@ export function buildConfirmPreview(
   const aliases = buildCapabilityAliases(db.listChannels());
   const first = calls[0]!;
   const args = first.args;
-  // 模型类目跟着**要跑的那件事**走，不是跟着卡片的由来走
   const isVideo = first.tool === "generate_video";
   const isMusic = first.tool === "generate_music";
-  const kind = isVideo ? "video" : isMusic ? "audio" : "image";
-  // 音乐虽然和语音同属 audio 任务，默认值要取音乐那一份
-  const defaultAlias = isVideo
-    ? defaultAliases.video
-    : isMusic ? defaultAliases.music : defaultAliases.image;
-  const aliasResolution = resolveAlias(aliases, asString(args.modelHint), kind, defaultAlias);
+  const userText = db.lastUserText?.(conversation.id);
+  const generationTargets = calls.map(call => {
+    const group = call.tool === "generate_video" ? "video" : call.tool === "generate_music" ? "music"
+      : call.tool === "generate_speech" ? "speech" : "image";
+    const candidates = group === "speech" ? aliases.filter(a => a.adapterType === "gemini-tts")
+      : group === "music" ? aliases.filter(a => a.adapterType === "suno-music") : aliases;
+    const hit = resolveChatModel(candidates, asString(call.args.modelHint),
+      group === "speech" || group === "music" ? "audio" : group, defaultAliases[group], userText);
+    const channel = hit && db.getChannel(hit.channelId);
+    return hit && channel ? { channelId: hit.channelId, model: hit.model, alias: hit.alias, channelVersion: channel.updatedAt } : null;
+  });
+  const aliasResolution = generationTargets[0];
   const channel = aliasResolution ? db.getChannel(aliasResolution.channelId) : null;
   const canvasImages = db.canvasImages(conversation);
   // 视频卡片按实际提交的素材渲染。
@@ -133,7 +138,7 @@ export function buildConfirmPreview(
   const imageUsesCanvas = !isVideo && !isMusic && Boolean(canvasImages[0]) && args.fromScratch !== true;
   const mode = isVideo && selection ? selection.mode : asString(args.mode);
   return {
-    reason,
+    reason, generationTargets,
     prompt: asString(args.prompt) ?? "",
     model: aliasResolution?.model
       ?? (isVideo ? "（还没有配置视频渠道）" : isMusic ? "（还没有配置音乐渠道）" : "（还没有配置生图渠道）"),

@@ -150,7 +150,7 @@ export class BatchExecutor {
     turnAttachmentIds: string[] = [],
   ): Promise<BatchOutcome> {
     const { rows } = this.beginBatch(conversation.id, calls, say, options);
-    const ctx = this.host.toolContext(conversation, controller, { confirmed: true }, turnAttachmentIds);
+    const ctx = this.host.toolContext(conversation, controller, { confirmed: Boolean(options.existingMessageId) }, turnAttachmentIds);
     const settled = await Promise.allSettled(
       calls.map((call, index) => this.runOneTool(call, ctx, rows[index]!.id)),
     );
@@ -172,7 +172,7 @@ export class BatchExecutor {
     turnAttachmentIds: string[] = [],
   ): Promise<BatchOutcome> {
     const { rows } = this.beginBatch(conversation.id, calls, say, { ...options, consistency });
-    const ctx = this.host.toolContext(conversation, controller, { confirmed: true }, turnAttachmentIds);
+    const ctx = this.host.toolContext(conversation, controller, { confirmed: Boolean(options.existingMessageId) }, turnAttachmentIds);
 
     const base = await this.runOneTool(calls[0]!, ctx, rows[0]!.id);
     const results: ToolOutcome[] = [base];
@@ -194,7 +194,7 @@ export class BatchExecutor {
       const consistentCtx = this.host.toolContext(
         { ...conversation, canvasAssetIds: [base.producedAssetId] },
         controller,
-        { confirmed: true },
+        { confirmed: Boolean(options.existingMessageId) },
         [],
       );
       const baseAlias = typeof base.result.data?.alias === "string" ? base.result.data.alias : undefined;
@@ -235,7 +235,7 @@ export class BatchExecutor {
         prompt: `${prefix}${prompt}`,
         fromScratch: false,
         imageRefs: [baseImageId],
-        ...(baseAlias ? { modelHint: baseAlias } : {}),
+        ...(baseAlias && !call.args.modelHint ? { modelHint: baseAlias } : {}),
       },
     };
   }

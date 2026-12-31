@@ -1,3 +1,4 @@
+import { videoCaps } from "../shared/video-capabilities.js";
 import { composeConfigPrompt, directInputLinks, directUpstreamImages, type BoardNode } from "../shared/board.js";
 import { imageReferenceCountError } from "../shared/image-reference-limits.js";
 import { SEEDREAM_ADAPTER, seedreamSize } from "../shared/seedream.js";
@@ -66,7 +67,7 @@ export function inspectBoardGeneration(db: AppDatabase, board: BoardRecord, alia
     if (kind === "video" && resolved) {
       if (channel) {
         const check = resolveBoardVideoSelection({ doc: board.doc, config: node, adapterType: channel.adapterType, model: resolved.model, localVideoUploadConfigured: Boolean(channel.uploadEndpoint?.trim()) }); if (check.error) errors.push(check.error);
-        const capability = VIDEO_CAPABILITIES[channel.adapterType as VideoAdapter];
+        const capability = videoCaps(channel.adapterType as VideoAdapter, resolved.model);
         if (capability) {
           if (node.durationSeconds && (node.durationSeconds < capability.durations.min || node.durationSeconds > capability.durations.max || (capability.durations.fixed !== null && node.durationSeconds !== capability.durations.fixed))) errors.push(`视频时长不符合 ${capability.label} 的范围`);
           if (node.resolution && !capability.resolutions.includes(node.resolution)) errors.push(`当前模型不支持分辨率 ${node.resolution}`);

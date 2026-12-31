@@ -14,6 +14,7 @@ it("切换会话后忽略旧流的正文、完成事件和重连回调", () => {
   const closed = vi.fn();
   vi.spyOn(api, "openConversationStream").mockImplementation((id, handlers) => {
     streams.set(id, handlers);
+    handlers.onOpen?.();
     return () => closed(id);
   });
   const reloadView = vi.fn(async (_id: string) => undefined);
@@ -48,9 +49,48 @@ it("切换会话后忽略旧流的正文、完成事件和重连回调", () => {
     expect(current).toEqual({ draft: "新正文", status: "running" });
     expect(reloadView.mock.calls).toEqual([["a"], ["b"]]);
     expect(reloadList).not.toHaveBeenCalled();
+    act(() => next.onOpen?.());
+    expect(reloadView.mock.calls).toEqual([["a"], ["b"], ["b"]]);
     act(() => next.onEvent({ type: "done", status: "idle" }));
     expect(current).toEqual({ draft: "", status: "idle" });
     expect(reloadView).toHaveBeenLastCalledWith("b");
     expect(reloadList).toHaveBeenCalledTimes(1);
   } finally { act(() => root.unmount()); }
+});
+
+it("长文本在一帧内合并，重置会取消待绘制内容", () => {
+  let stream!: Parameters<typeof api.openConversationStream>[1];
+  vi.spyOn(api, "openConversationStream").mockImplementation((_id, h) => { stream = h; h.onOpen?.(); return () => {}; });
+  let frame: FrameRequestCallback | undefined;
+  vi.stubGlobal("requestAnimationFrame", (fn: FrameRequestCallback) => { frame = fn; return 1; });
+  vi.stubGlobal("cancelAnimationFrame", () => { frame = undefined; });
+  const refresh = vi.fn(async () => undefined);
+  const toast = vi.fn();
+  let draft = "";
+  let renders = 0;
+  function Harness() {
+    const activeIdRef = useRef("chat");
+    const [, setView] = useState<ConversationView | null>(null);
+    const [, setStatus] = useState<ConversationStatus>("idle");
+    draft = useConversationStream({ activeId: "chat", activeIdRef, setView, setStatus, reloadView: refresh, reloadList: refresh, toast }).draft;
+    renders++;
+    return null;
+  }
+  const root = createRoot(document.createElement("div"));
+  try {
+    act(() => root.render(<Harness />));
+    const initial = renders;
+    for (let i = 0; i < 1000; i++) act(() => stream.onEvent({ type: "text_token", text: "长文本" }));
+    expect(draft).toBe("长文本");
+    act(() => frame?.(16));
+    expect(draft).toBe("长文本".repeat(1000));
+    expect(renders - initial).toBeLessThanOrEqual(3);
+    act(() => {
+      stream.onEvent({ type: "token", text: "discard" });
+      stream.onEvent({ type: "token", text: "buffer" });
+      stream.onEvent({ type: "reset" });
+    });
+    expect(frame).toBeUndefined();
+    expect(draft).toBe("");
+  } finally { act(() => root.unmount()); vi.unstubAllGlobals(); }
 });

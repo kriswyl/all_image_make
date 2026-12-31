@@ -8,7 +8,7 @@ import { uploadReferenceVideo } from "../reference-video.js";
 import { AppError, normalizeError } from "../tasks.js";
 import { assertEndpoint, assertSafeUrl, redact } from "../security.js";
 import { buildConnectionTestRequest, requestForDiagnostic, sendPreparedRequest } from "../adapters.js";
-import { readAgentDefaults } from "../agent-settings.js";
+import { migrateGenerationDefaults, saveGenerationDefault, readAgentDefaults } from "../agent-settings.js";
 import { callBrain } from "../brain.js";
 import { probeToolProtocol, readToolProtocol, recordToolProtocol } from "../tool-protocol.js";
 import { VIDEO_CONFIRM_POLICIES, IMAGE_CONFIRM_POLICIES } from "../../shared/agent-types.js";
@@ -52,8 +52,7 @@ const settingsSchema = z.object({
   geminiImageSize: z.enum(IMAGE_SIZE_VALUES).optional(),
   /**
    * 默认生图 / 生视频模型（需求.md 问题 5），存 alias。
-   * 只能**长度**校验——alias 是按启用中的渠道现算的，服务端此刻没法判断它对不对；
-   * 传一个不存在的 alias 也算合法输入，只是解析时会退回类目第一个并如实标出来。
+   * 同时保存稳定渠道和型号，失效时要求重新选择。
    */
   agentDefaultImageAlias: z.string().trim().max(80).optional(),
   agentDefaultVideoAlias: z.string().trim().max(80).optional(),
@@ -64,6 +63,7 @@ const settingsSchema = z.object({
 });
 
 export function registerChannelRoutes(app: Express, db: AppDatabase, sessionKeys: KeyStore) {
+  migrateGenerationDefaults(db);
   app.get("/api/settings/web", (_req, res) => res.json(ok(readChatWebSettings(db, sessionKeys))));
   app.patch("/api/settings/web", (req, res) => {
     const parsed = chatWebSettingsPatchSchema.safeParse(req.body);
@@ -110,10 +110,10 @@ export function registerChannelRoutes(app: Express, db: AppDatabase, sessionKeys
     }
     if (input.agentVisionEnabled !== undefined) db.setSetting("agentVisionEnabled", input.agentVisionEnabled ? "1" : "0");
     if (input.geminiImageSize !== undefined) db.setSetting("geminiImageSize", input.geminiImageSize);
-    if (input.agentDefaultImageAlias !== undefined) db.setSetting("agentDefaultImageAlias", input.agentDefaultImageAlias);
-    if (input.agentDefaultVideoAlias !== undefined) db.setSetting("agentDefaultVideoAlias", input.agentDefaultVideoAlias);
-    if (input.agentDefaultMusicAlias !== undefined) db.setSetting("agentDefaultMusicAlias", input.agentDefaultMusicAlias);
-    if (input.agentDefaultSpeechAlias !== undefined) db.setSetting("agentDefaultSpeechAlias", input.agentDefaultSpeechAlias);
+    if (input.agentDefaultImageAlias !== undefined) saveGenerationDefault(db, "image", input.agentDefaultImageAlias);
+    if (input.agentDefaultVideoAlias !== undefined) saveGenerationDefault(db, "video", input.agentDefaultVideoAlias);
+    if (input.agentDefaultMusicAlias !== undefined) saveGenerationDefault(db, "music", input.agentDefaultMusicAlias);
+    if (input.agentDefaultSpeechAlias !== undefined) saveGenerationDefault(db, "speech", input.agentDefaultSpeechAlias);
     if (input.agentDefaultAudioAlias !== undefined) db.setSetting("agentDefaultAudioAlias", input.agentDefaultAudioAlias);
     res.json(ok({
       assetsDir,

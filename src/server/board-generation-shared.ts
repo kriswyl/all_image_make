@@ -149,7 +149,7 @@ export async function appendBoardMediaInputs(db: AppDatabase, channel: DbChannel
     } else {
       generation.wanVideoMode = "reference";
     }
-    uploads.push(await readReferenceVideoAsset(asset, generation.klingVideoMode ?? "reference", channel.adapterType));
+    uploads.push(await readReferenceVideoAsset(asset, generation.klingVideoMode ?? "reference", channel.adapterType, generation.model));
   }
   return uploads;
 }

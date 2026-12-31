@@ -1,3 +1,4 @@
+import { MAX_VIDEO_DURATION } from "./video-capabilities.js";
 /**
  * 无限画布模板的共享协议。
  *
@@ -38,7 +39,7 @@ export const templateConfigSchema = z.object({
   moderation: z.enum(["auto", "low"]).optional(),
   count: z.number().int().min(1).max(BOARD_LIMITS.maxCount).optional(),
   videoMode: z.enum(BOARD_VIDEO_MODES).optional(),
-  durationSeconds: z.number().int().min(1).max(30).optional(),
+  durationSeconds: z.number().int().min(1).max(MAX_VIDEO_DURATION).optional(),
   resolution: z.string().max(20).optional(),
   audio: z.boolean().optional(),
   promptExtend: z.boolean().optional(),

@@ -18,7 +18,7 @@ import { LoadingIndicator } from "./ui/LoadingIndicator";
 import {
   Brain, Copy, Film, FolderInput, FolderMinus, FolderOpen, Globe, Images, ListTree, MessageSquarePlus, PenLine, Plus, Sparkles, SquarePen, Trash2, X,
 } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ConversationSidebar } from "./chat/ConversationSidebar";
 import { ProjectDialog } from "./chat/ProjectDialog";
@@ -43,7 +43,7 @@ import { ConfirmCard } from "./chat/ConfirmCard";
 import { DeleteConversationDialog } from "./chat/DeleteConversationDialog";
 import { ConversationTrashDialog } from "./chat/ConversationTrashDialog";
 import type { Toast } from "./app-shared";
-import { AssistantBubble, StreamingBubble, SystemNote, UserBubble } from "./chat/MessageBubble";
+import { AssistantBubble as AssistantContent, StreamingBubble, SystemNote, UserBubble as UserContent } from "./chat/MessageBubble";
 import { ThinkingPanel } from "./chat/ThinkingPanel";
 import { ModelPanel } from "./chat/ModelPanel";
 import { ModelPicker, type ModelOption } from "./chat/ModelPicker";
@@ -88,6 +88,10 @@ function formatTokenCount(value: number): string {
  * 会让单击「加入画布」也变得粘手。连点两张图仍然各自成一次请求，那是对的。
  */
 const CANVAS_PATCH_DEBOUNCE_MS = 250;
+
+const UserBubble = memo(UserContent);
+const AssistantBubble = memo(AssistantContent);
+const noOptions: string[] = [];
 
 export function ChatView({
   channels,
@@ -1140,6 +1144,7 @@ export function ChatView({
       .filter((asset): asset is Asset => asset !== undefined && asset.mimeType.startsWith("image/"));
   }, [view?.canvasAssetIds, mediaAssets, sessionImages]);
   const assetsById = useMemo(() => new Map(mediaAssets.map(({ asset }) => [asset.id, asset])), [mediaAssets]);
+  const lookupAsset = useCallback((id: string) => assetsById.get(id), [assetsById]);
   const composerAssets = libraryAttachments ?? (plainChat
     ? chatAssetIds.flatMap((id) => { const asset = assetsById.get(id); return asset ? [asset] : []; })
     : canvasImages);
@@ -1393,11 +1398,11 @@ export function ChatView({
               {groupSteps(rows, (row) => {
                 if (row.kind === "user") return withMessageCopy(row, <UserBubble message={row.message}
                   asset={row.message.assetId ? assetsById.get(row.message.assetId) : undefined}
-                  lookupAsset={(id) => assetsById.get(id)} onPreview={setPreview} />);
+                  lookupAsset={lookupAsset} onPreview={setPreview} />);
                 if (row.kind === "note") return <SystemNote key={row.message.id} message={row.message} />;
                 if (row.kind === "assistant") {
                   // 「还没被回答的那一条」才给按钮：翻回去看老记录时，那些选项早就失效了
-                  const options = row.message.id === lastAnswerableId ? readAskOptions(row.message) : [];
+                  const options = row.message.id === lastAnswerableId ? readAskOptions(row.message) : noOptions;
                   if (!row.message.content?.trim() && !options.length) {
                     return completedThinking.has(row.message.id) ? withMessageCopy(row, null) : null;
                   }
@@ -1407,7 +1412,7 @@ export function ChatView({
                       message={row.message}
                       options={options}
                       disabled={running}
-                      onPick={(text) => void send(text)}
+                      onPick={options.length ? (text) => void send(text) : undefined}
                       onToast={toast}
                     />
                     {typeof imageSkillRunId === "string" ? <ImageSkillCard

@@ -37,7 +37,7 @@ export interface ToolContext {
   aliases: CapabilityAlias[];
   /**
    * 用户在设置里挑的默认生图 / 生视频模型（需求.md 问题 5），存的是 alias。
-   * 大脑没点名（或点了个不存在的名字）时用它们，而不是碰运气取类目里第一个。
+   * 未点名时使用默认值。指定模型或默认模型失效时停止提交。
    */
   defaultAliases: { image?: string; video?: string; music?: string; speech?: string };
   /**

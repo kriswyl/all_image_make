@@ -239,7 +239,17 @@ objects[] → presentation-object-map.ts   按 cNvPr 名称定位（同名/缺�
 - **视觉检查**依赖本机 WPS 与看图模型；没有渲染器时明确报告未验证。
 - 不引入 Python、LibreOffice、Pandoc 或任意代码执行。
 
-## 创作模型能力与只读 MCP
+## 创作模型能力与本地 MCP
+
+- 桌面端的 [本地 MCP 服务](local-mcp.md) 在同一回环端口挂载 /mcp。管理接口通过桌面进程启动凭证鉴权，外部工具使用独立 Bearer 密钥。stdio 桥接只转发 JSON-RPC，任务统一由 TaskRunner 执行，素材归入公共库。
+- model-mcp.ts 共享发现和协议处理。旧的只读入口不注入生成工具。新增模型仍以共享模型能力层为准。
+
+### 选模与确认
+
+- 对话按当前生成类型识别用户点名的模型。明确指定与工具参数冲突时停止提交。用户未点名时优先采用该类型的默认设置，再考虑工具建议。外部 MCP 客户端必须把用户指定的型号传入 `model`，服务端无法读取外部对话。
+- `src/shared/model-alias.ts` 集中管理名称匹配。新增展示名要覆盖版本、变体、重名渠道和跨模态指令。工作台参数或限制变更后运行 `npm run models:docs` 和 `npm run models:check`，同步提交生成的文档。
+- 默认设置保留历史别名，另存渠道 ID 和完整型号。升级时按当前可用渠道迁移。旧数据没有记录原渠道 ID，迁移前已发生的渠道顺序变化无法追溯。已绑定渠道不可用时应重新选择。
+- 付费确认卡记录渠道、型号和渠道配置版本。批准前核对目标，批量任务逐项核对。旧卡按已有型号和渠道名称恢复，无法唯一定位时需重新发起。
 
 - 生成接口在 `src/shared/generation-schema.ts` 定义传输字段，渠道差异由原有字段矩阵和各模态规则提供。工作台与画布用 `creative-options.ts` 和 `suno.ts` 读取选项。新增参数时先更新相应规则，再在 `creative-model.ts` 选择可公开的字段，补充跨入口测试。
 - `model_search` 只列出已启用的创作模型，按 query 筛选，用 offset 每次取 40 条。`model_inspect` 使用返回的 alias 查询。workbench.parameters 是生成接口参数，视频还要结合 modes 和 localMedia，音乐按 byMode 选择。对话可调用参数以 chat 中的工具签名为准。

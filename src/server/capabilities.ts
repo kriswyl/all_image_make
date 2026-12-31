@@ -1,3 +1,7 @@
+import { MUSIC_CHAT_GUIDE } from "../shared/suno.js";
+import { CHAT_AUDIO_REFERENCE_GUIDE } from "../shared/video-capabilities.js";
+import { BANANA_GUIDE } from "../shared/gemini-image.js";
+import { requestedModels, strictModelMatch } from "../shared/model-alias.js";
 import { imageOptions, videoOptions } from "../shared/creative-options.js";
 import { GEMINI_IMAGE_RATIOS } from "../shared/gemini-image.js";
 /**
@@ -52,6 +56,7 @@ const ALIAS_PREFIXES: Array<{ pattern: RegExp; alias: string; kind?: CapabilityK
   { pattern: /tts/i, alias: "tts", kind: "audio" },
   { pattern: /gemini|imagen|nano-?banana/i, alias: "gemini" },
   { pattern: /grok/i, alias: "grok" },
+  { pattern: /^happywan$/i, alias: "happywan", kind: "video" },
   { pattern: /wan|万相|通义/i, alias: "wan" },
   { pattern: /kling|可灵/i, alias: "kling" },
   { pattern: /gpt-image|dall-?e|gpt-4o-image/i, alias: "gpt-image" },
@@ -134,7 +139,7 @@ const VIDEO_NOTES: Partial<Record<string, string>> = {
  * 以前整行是手写字符串，矩阵改了这边忘了改，就会出现「助手说的和代码做的不一致」——
  * 尺寸只有三种那次就是这么来的。现在只有"支不支持"这一个事实源头。
  */
-export const BANANA_CHAT_GUIDANCE = '仅上传附件不调用生图工具。用户明确要求用 Banana 3（含 -c）生成或改图时，用能力表对应的 modelHint，未配置则提示用户，不替换成其他模型。用户说“用banana3画拆分”、拆图层、拆成独立图片时，指定参考图，优先 edit_image，设 bananaOptions.layers="split"，prompt 明确每层分别返回独立图片、禁止拼贴、宫格或合并。分层 SVG 用 layers="svg"（仅 1K/2K），不是 outputFormat。缺图先询问；拆层只调用一次，不用 count 或批量。按实际返回张数报告，split 只返回一张时说明未得到多张独立图片，不得声称拆分成功。';
+export const MODEL_SELECTION_GUIDANCE = "仅上传附件不调用生图工具。modelHint 仅用于用户明确指定的模型，未指定时省略，按默认配置生成。指定模型不可用或不明确时先询问，不得换模型或省略指定重试。";
 
 function imageTraits(adapterType: AdapterType, model: string): string {
   const { fields: support, references, banana, imageSizes } = imageOptions(adapterType, model);
@@ -147,7 +152,7 @@ function imageTraits(adapterType: AdapterType, model: string): string {
   }
   if (support.size) parts.push(`尺寸(size)=${OPENAI_SIZE_PRESETS.join("|")}，也可直接写「宽x高」`);
   if (support.imageSize) parts.push(`尺寸(imageSize)=${imageSizes.join("|")}`);
-  if (banana) parts.push(`Banana 3 (${model})：bananaOptions.transparent 透明背景、googleSearch 搜索、layers=split 独立图片或 svg 分层 SVG（需参考图，SVG 仅 1K/2K）`);
+  if (banana) parts.push(`Banana 3 (${model})：${BANANA_GUIDE}`);
   const aspects = IMAGE_ASPECTS[adapterType];
   if (support.aspectRatio && aspects?.length) parts.push(`宽高比(aspectRatio)=${aspects.join("|")}`);
   if (support.negativePrompt === "param") parts.push("负面词(negative_prompt)");
@@ -193,7 +198,7 @@ function videoTraits(adapterType: AdapterType, model: string, videoUploadConfigu
 }
 
 const AUDIO_TRAITS: Record<string, string> = {
-  "suno-music": "灵感、自定义歌词、翻唱、混音、音效，通常返回 2 个成品",
+  "suno-music": "灵感、自定义歌词、翻唱、混音、音效，通常返回 2 个成品。" + MUSIC_CHAT_GUIDE,
   "gemini-tts": "配音/旁白  30 个预置音色  单人|双人对话  风格/语种可控  输出 24kHz WAV",
 };
 
@@ -286,7 +291,7 @@ export function buildCapabilityManifest(aliases: CapabilityAlias[]): string {
 
 export const VIDEO_REFERENCE_ENTRY_GUIDANCE = [
   "万相和 Seedance 支持用原视频作参考，本地视频需要渠道配置素材上传服务；能用几段以所选模型清单为准。工作台可在「提示词生视频」添加视频；画布可连入视频节点。",
-  "开启创作工具时，用户明确要求参考视频生成，调用 generate_video，使用 mode=reference 和 videoRefs（真实素材 ID），明确要带的参考图另填 imageRefs。用户指向本轮唯一一段视频就选它；指代不明先问。工具显示确认卡之后才上传。渠道不可用时请用户选择或配置渠道，不改成纯文生或图生视频。MiniMax H3 的参考音频使用 audioRefs，需搭配参考图或视频；其他模型的参考音频请使用视频工作台。不能把视频附件索引说成已经看过的画面，也不要沿用历史中与能力清单冲突的说法。",
+  `开启创作工具时，用户明确要求参考视频生成，调用 generate_video，使用 mode=reference 和 videoRefs（真实素材 ID），明确要带的参考图另填 imageRefs。用户指向本轮唯一一段视频就选它；指代不明先问。工具显示确认卡之后才上传。渠道不可用时请用户选择或配置渠道，不改成纯文生或图生视频。${CHAT_AUDIO_REFERENCE_GUIDE}其他模型的参考音频请使用视频工作台。不能把视频附件索引说成已经看过的画面，也不要沿用历史中与能力清单冲突的说法。`,
 ].join("\n");
 
 /** 这次是靠什么挑中的模型，用来决定「要不要跟用户解释一句」 */
@@ -303,6 +308,40 @@ export interface AliasResolution {
   /** 设置里存了默认 alias，但它已经不在当前能力表里（渠道被停用或删掉了） */
   staleDefault?: string;
 }
+
+/** 付费生成只接受唯一匹配。画布旧记录仍使用下方的兼容解析。 */
+export function resolveGenerationAlias(aliases: CapabilityAlias[], hint: string | undefined, kind: CapabilityKind,
+  preferred?: string | null, requireUnique = false): AliasResolution | null {
+  const candidates = aliasesFor(aliases, kind);
+  const explicit = hint?.trim();
+  const key = explicit || preferred?.trim();
+  const hit = key ? strictModelMatch(candidates, key)
+    : requireUnique && candidates.length !== 1 ? undefined : candidates[0];
+  if (!hit) return null;
+  return { alias: hit.alias, channelId: hit.channelId, model: hit.model,
+    source: explicit ? "hint" : key ? "default" : "fallback", usedFallback: !explicit };
+}
+
+/** 按当前工具类型隔离用户点名、默认配置和 Agent 建议。 */
+export function resolveChatModel(aliases: CapabilityAlias[], hint: string | undefined, kind: CapabilityKind,
+  preferred: string | undefined, userText?: string | null, confirmed = false) {
+  if (confirmed && hint?.trim()) return resolveGenerationAlias(aliases, hint, kind);
+  const candidates = aliasesFor(aliases, kind);
+  const requests = requestedModels(candidates, userText ?? "");
+  const suggested = hint?.trim() ? resolveGenerationAlias(candidates, hint, kind) : null;
+  if (hint?.trim() && !suggested) return null;
+  if (requests.length) {
+    if (requests.some(hits => !hits.length)) return null;
+    const selected = new Set(requests.flat());
+    if (suggested) return [...selected].some(i => i.channelId === suggested.channelId && i.model === suggested.model)
+      ? suggested : null;
+    return selected.size === 1 ? resolveGenerationAlias(candidates, [...selected][0]!.alias, kind) : null;
+  }
+  if (preferred?.trim()) return resolveGenerationAlias(candidates, undefined, kind, preferred);
+  return suggested ?? resolveGenerationAlias(candidates, undefined, kind);
+}
+
+export const MODEL_SELECTION_ERROR = "指定或默认模型不可用、类型不符或匹配不唯一，未提交。请通过 model_search 核对别名，先向用户确认，禁止自动换模型。";
 
 /**
  * 大脑和用户都可能把别名写成各种样子：`Gemini`、` gemini `、`seedance2.5`、
@@ -337,6 +376,7 @@ export function resolveAlias(
   }
 
   const wanted = preferred?.trim();
+  if (wanted?.startsWith("（默认模型")) return null;
   if (wanted) {
     const chosen = matchModelAlias(candidates, wanted);
     if (chosen) {

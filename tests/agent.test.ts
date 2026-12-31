@@ -512,7 +512,7 @@ describe("brain down, end to end", () => {
     expect(card).toBeTruthy();
     expect(card.confirm!.reason).toBe("brain_down");
     expect(card.toolName).toBe("generate_image");
-    expect(card.toolArgs).toEqual({ prompt: raw });
+    expect(card.toolArgs).toEqual({ prompt: raw, modelHint: "mock-image" });
     // 关键：**还没有提交任何生成任务**
     expect(imagePrompts).toEqual([]);
 
@@ -1169,7 +1169,7 @@ describe("普通聊天模式", () => {
     await request(app).post("/api/channels").send({ name: "Images", baseUrl: `http://127.0.0.1:${address.port}`, adapterType: "openai-images", authType: "none", authHeaderName: "", secretEnv: "", endpoint: "/v1/images/generations", models: ["mock-image"], allowPrivateNetwork: true, enabled: true }).expect(201);
     const created = (await request(app).post("/api/conversations").send({ brainChannelId: brain.id, brainModel: "mock-brain" }).expect(201)).body.data;
     expect(created.chatMode).toBe("creative");
-    const card = context.db.appendMessage({ conversationId: created.id, role: "assistant", status: "pending", content: "确认生成视频", toolName: "generate_image", toolArgs: { prompt: "猫" }, confirm: { reason: "session_limit", message: "确认吗？", prompt: "猫", model: "mock", channelName: "mock" } });
+    const card = context.db.appendMessage({ conversationId: created.id, role: "assistant", status: "pending", content: "确认生成视频", toolName: "generate_image", toolArgs: { prompt: "猫" }, confirm: { reason: "session_limit", message: "确认吗？", prompt: "猫", model: "mock-image", channelName: "Images" } });
     await request(app).patch(`/api/conversations/${created.id}`).send({ chatMode: "chat" }).expect(200);
     const settle = async () => {
       for (let i = 0; i < 100; i++) {

@@ -289,6 +289,12 @@ export class AppDatabase {
     return this.currentDocumentsDir;
   }
 
+  mcpTaskIds(scope: string, activeOnly = false) {
+    const active = activeOnly ? " AND status NOT IN ('failed','cancelled','expired','succeeded')" : "";
+    return this.db.prepare("SELECT id FROM tasks WHERE agent_operation_id = ? AND library_scope='public'" + active + " ORDER BY created_at DESC LIMIT 100")
+      .all(scope).map(row => String(row.id));
+  }
+
   getSetting(key: string): string | null {
     return this.config.getSetting(key);
   }
@@ -770,6 +776,8 @@ export class AppDatabase {
   listRecoveryConversations() {
     return this.conversations.listRecoveryConversations();
   }
+
+  conversationSummaries() { return this.conversations.summaries(); }
 
   listConversations(): Conversation[] {
     return this.conversations.listConversations();
@@ -1707,6 +1715,8 @@ export class AppDatabase {
   listTaskViews(limit = 40): Task[] {
     return this.tasks.listTaskViews(limit);
   }
+
+  isLibraryTask(id: string) { return this.tasks.isLibraryTask(id); }
 
   listLibraryTaskViews(options?: LibraryTaskQuery): Task[] {
     return this.tasks.listLibraryTaskViews(options);

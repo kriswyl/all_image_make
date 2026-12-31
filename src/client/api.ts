@@ -122,6 +122,13 @@ function skillPath(conversationId: string) {
 }
 
 export const api = {
+  async localMcp(update?: import("../shared/local-mcp").McpPolicy, rotate = false, agent = false) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    const admin = await invoke<string>("mcp_admin");
+    return request<import("../shared/local-mcp").McpSettings>("/api/local-mcp/settings", {
+      method: "POST", headers: { Authorization: "Bearer " + admin }, body: JSON.stringify({ update, rotate, agent }),
+    });
+  },
   projects: () => request<LocalProjectWithBoards[]>("/api/projects"),
   createProject: (name: string) => request<LocalProject>("/api/projects", { method: "POST", body: JSON.stringify({ name }) }),
   updateProject: (id: string, patch: { name?: string; archived?: boolean }) => request<LocalProject>(`/api/projects/${encodeURIComponent(id)}`, {
@@ -193,7 +200,8 @@ export const api = {
     for (const file of media.audios ?? []) form.append("audio", withReferenceMediaType(file), file.name);
     return request<Task>("/api/generations/reference-media", { method: "POST", body: form });
   },
-  bootstrap: () => request<BootstrapData>("/api/bootstrap"),
+  bootstrap: (signal?: AbortSignal) => request<BootstrapData>("/api/bootstrap", { signal }),
+  health: (signal: AbortSignal) => request("/api/health", { signal }),
   workflow: (id: string, runId: string) => request<import("../shared/workflow").WorkflowRun & { steps: import("../shared/workflow").WorkflowStep[] }>(`/api/conversations/${id}/workflows/${runId}`),
   workflowAction: (id: string, runId: string, action: "resume" | "cancel") => request<import("../shared/workflow").WorkflowRun>(`/api/conversations/${id}/workflows/${runId}`, { method:"POST", body:JSON.stringify({ action }) }),
   saveChannel: (input: ChannelInput, id?: string) => request<Channel>(id ? `/api/channels/${id}` : "/api/channels", {

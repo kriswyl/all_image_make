@@ -1,3 +1,5 @@
+import { videoCaps } from "../shared/video-capabilities.js";
+import { generationDefaults } from "./agent-settings.js";
 import { videoUsesGenericImages } from "../shared/video-modes.js";
 import { resolveBoardMentions } from "../shared/board-mentions.js";
 import crypto from "node:crypto";
@@ -8,7 +10,7 @@ import type { ReferenceImageUpload, TaskRunner } from "./tasks.js";
 import { prepareImageBytes, videoInlineProfile } from "./vision.js";
 import { buildCapabilityAliases, resolveAlias } from "./capabilities.js";
 import type { GenerationInput, KlingMediaType, SeedanceVideoMode, VideoMediaType, WanVideoMode } from "../shared/types.js";
-import { VIDEO_CAPABILITIES, VIDEO_DEFAULTS, type VideoAdapter } from "../shared/video-capabilities.js";
+import { VIDEO_CAPABILITIES, videoDefaultsFor, type VideoAdapter } from "../shared/video-capabilities.js";
 import { boardView, requireBoard } from "./board-core.js";
 import { resolveBoardVideoSelection } from "./board-video-selection.js";
 import { now, placeResultNode, appendBoardMediaInputs, saveGeneratedBoard, type BoardGenerateResult } from "./board-generation-shared.js";
@@ -44,14 +46,14 @@ export async function generateBoardVideo(input: {
     aliases,
     input.overrides?.model ?? config.model,
     "video",
-    db.getSetting("agentDefaultVideoAlias") ?? undefined,
+    generationDefaults(db).video,
   );
   if (!resolution) throw new AppError("BOARD_NO_VIDEO_CHANNEL", "还没有可用的视频渠道，请先到「模型配置」添加", 400);
   const channel = db.getChannel(resolution.channelId);
   if (!channel || !channel.enabled) {
     throw new AppError("BOARD_NO_VIDEO_CHANNEL", "解析到的视频渠道不存在或未启用", 400);
   }
-  const capability = VIDEO_CAPABILITIES[channel.adapterType as VideoAdapter];
+  const capability = videoCaps(channel.adapterType as VideoAdapter, resolution.model);
   if (!capability) {
     throw new AppError("BOARD_VIDEO_CHANNEL_MISMATCH", `渠道「${channel.name}」不是视频模型`, 400);
   }
@@ -69,7 +71,7 @@ export async function generateBoardVideo(input: {
   }
   const selection = resolved.selection;
 
-  const defaults = VIDEO_DEFAULTS[channel.adapterType] ?? { duration: 5, resolution: "720p", audio: false };
+  const defaults = videoDefaultsFor(channel.adapterType, resolution.model) ?? { duration: 5, resolution: "720p", audio: false };
   const generation: GenerationInput = {
     channelId: channel.id,
     model: resolution.model,

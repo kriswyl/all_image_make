@@ -1,3 +1,4 @@
+import { generationDefaults } from "./agent-settings.js";
 import crypto from "node:crypto";
 import type { AppDatabase, BoardRecord } from "./db.js";
 import { allocateNodeRef, BOARD_LIMITS, directInputLinks, resolveBoardTimeoutMs, type BoardDoc, type BoardNode, type BoardAudioKind, type AudioBoardNode, type ConfigBoardNode } from "../shared/board.js";
@@ -55,8 +56,8 @@ export async function generateBoardAudio(input: {
       : "当前模型是音乐模型，不能用来做配音", 400);
   }
   const preferred = kind === "music"
-    ? db.getSetting("agentDefaultMusicAlias") ?? db.getSetting("agentDefaultAudioAlias") ?? undefined
-    : db.getSetting("agentDefaultSpeechAlias") ?? db.getSetting("agentDefaultAudioAlias") ?? undefined;
+    ? generationDefaults(db).music
+    : generationDefaults(db).speech;
   const resolution = resolveAlias(aliases, hint, "audio", preferred);
   if (!resolution) throw new AppError("BOARD_NO_AUDIO_CHANNEL", "没有解析到可用的音频模型", 400);
   const channel = db.getChannel(resolution.channelId);
