@@ -22,15 +22,18 @@ import { readBrand } from "./brand.mjs";
 
 /** Gitee 普通仓库单附件上限。超了先在这里报错，别等传到一半失败。 */
 const MAX_ASSET_BYTES = 100 * 1024 * 1024;
+// 跨境实测约 12.9 KB/s，75 MB 安装包约需 97 分钟。
+const INSTALLER_SECONDS = 3 * 60 * 60;
 // 大附件跨境传输可能超过五分钟。只对本脚本的请求取消底层读超时，
 // 保留连接超时，并用同一个截止信号限制上传、等待响应和读取响应。
 const dispatcher = new Dispatcher1Wrapper(getGlobalDispatcher().compose(
   dispatch => (options, handler) => dispatch({ ...options, headersTimeout: 0, bodyTimeout: 0 }, handler),
 ));
-function giteeFetch(url, init = {}) {
+function giteeFetch(url, init = {}, timeoutMs = 600_000) {
   return fetch(url, {
     ...init, dispatcher,
-    signal: AbortSignal.timeout(init.body instanceof FormData ? 1_800_000 : 600_000),
+    signal: AbortSignal.timeout(init.body instanceof FormData && init.body.get("file")?.name?.endsWith(".exe")
+      ? INSTALLER_SECONDS * 1000 : timeoutMs),
   });
 }
 /** 自动更新清单的固定标签，和 GitHub 那套保持一致。 */
@@ -112,7 +115,8 @@ async function removeAsset(release, { id, name }) {
 /** 下载附件内容；失败返回 null（调用方必须把 null 当成「无法确认」。 */
 async function downloadAsset(asset) {
   try {
-    const response = await giteeFetch(asset.browser_download_url);
+    const response = await giteeFetch(asset.browser_download_url, {},
+      /\.exe(?:[?#]|$)/i.test(asset.browser_download_url) ? INSTALLER_SECONDS * 1000 : 600_000);
     if (!response.ok) return null;
     return Buffer.from(await response.arrayBuffer());
   } catch {
@@ -175,7 +179,7 @@ function uploadInstaller(release, file) {
   console.log(`正在上传 ${name} (${fs.statSync(file).size} bytes)`);
   const result = spawnSync("curl", [
     "-q", "--http1.1", "--ipv4", "--fail", "--connect-timeout", "30",
-    "--max-time", "1800", "--speed-limit", "2048", "--speed-time", "120",
+    "--max-time", String(INSTALLER_SECONDS), "--speed-limit", "2048", "--speed-time", "120",
     "--header", "@-", "--form", `file=@${name};type=application/octet-stream`,
     "--output", process.platform === "win32" ? "NUL" : "/dev/null",
     "--write-out", "HTTP %{http_code} uploaded=%{size_upload} bytes speed=%{speed_upload} B/s time=%{time_total}s\\n",

@@ -63,13 +63,13 @@ afterEach(() => {
   fs.rmdirSync(dir);
 });
 
-it("大附件使用独立 dispatcher 和 30 分钟总时限", async () => {
+it("安装包使用独立 dispatcher 和 3 小时总时限", async () => {
   const deadline = vi.spyOn(AbortSignal, "timeout");
   const post = vi.fn(async (_url: string, _options: RequestInit) => new Response("{}", { status: 201 }));
   vi.stubGlobal("fetch", post);
   try {
     await attach({ id: 1 }, writeTemp("setup.exe", Buffer.from("installer")));
-    expect(deadline).toHaveBeenCalledWith(1_800_000);
+    expect(deadline).toHaveBeenCalledWith(10_800_000);
     expect(post.mock.calls[0][1]).toMatchObject({
       method: "POST", dispatcher: { dispatch: expect.any(Function) },
       signal: expect.any(AbortSignal), body: expect.any(FormData),
@@ -91,6 +91,7 @@ it("CI 安装包只通过标准输入传令牌，传输失败不记为已上传"
     expect(release.assets).toEqual([]);
     const [, args, opts] = run.mock.calls[0];
     expect(JSON.stringify(args)).not.toContain("test-token");
+    expect(args).toContain("10800");
     expect(opts?.input).toContain("Bearer test-token");
     expect(opts?.env?.GITEE_TOKEN).toBeUndefined();
   } finally {
