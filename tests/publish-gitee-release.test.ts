@@ -61,6 +61,22 @@ afterEach(() => {
   fs.rmdirSync(dir);
 });
 
+it("大附件使用独立 dispatcher 和 30 分钟总时限", async () => {
+  const deadline = vi.spyOn(AbortSignal, "timeout");
+  const post = vi.fn(async (_url: string, _options: RequestInit) => new Response("{}", { status: 201 }));
+  vi.stubGlobal("fetch", post);
+  try {
+    await attach({ id: 1 }, writeTemp("setup.exe", Buffer.from("installer")));
+    expect(deadline).toHaveBeenCalledWith(1_800_000);
+    expect(post.mock.calls[0][1]).toMatchObject({
+      method: "POST", dispatcher: { dispatch: expect.any(Function) },
+      signal: expect.any(AbortSignal), body: expect.any(FormData),
+    });
+  } finally {
+    deadline.mockRestore();
+  }
+});
+
 function gitee({
   uploadStatus = 201, readStatus = 200, uploadedName = "latest.json", corruptOnUpload = false,
   manifests = new Map([[9, current]]), failDeleteOnce = false,

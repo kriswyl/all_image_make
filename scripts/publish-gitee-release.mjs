@@ -3,6 +3,7 @@ import { createHash, createPublicKey, verify } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
+import { Dispatcher1Wrapper, getGlobalDispatcher } from "undici";
 import { readBrand } from "./brand.mjs";
 
 /**
@@ -20,12 +21,17 @@ import { readBrand } from "./brand.mjs";
 
 /** Gitee 普通仓库单附件上限。超了先在这里报错，别等传到一半失败。 */
 const MAX_ASSET_BYTES = 100 * 1024 * 1024;
-/**
- * 单个 Gitee API 请求的超时。安装包约 72 MB，Gitee 上行带宽不稳，
- * 3 分钟常在传到一半时被 abort（2.4.8 就是这样失败的），放宽到 10 分钟。
- * 上传/下载校验走同一常量，避免只放宽一侧、另一侧仍在临界点抖动。
- */
-const GITEE_REQUEST_TIMEOUT_MS = 600_000;
+// 大附件跨境传输可能超过五分钟。只对本脚本的请求取消底层读超时，
+// 保留连接超时，并用同一个截止信号限制上传、等待响应和读取响应。
+const dispatcher = new Dispatcher1Wrapper(getGlobalDispatcher().compose(
+  dispatch => (options, handler) => dispatch({ ...options, headersTimeout: 0, bodyTimeout: 0 }, handler),
+));
+function giteeFetch(url, init = {}) {
+  return fetch(url, {
+    ...init, dispatcher,
+    signal: AbortSignal.timeout(init.body instanceof FormData ? 1_800_000 : 600_000),
+  });
+}
 /** 自动更新清单的固定标签，和 GitHub 那套保持一致。 */
 const UPDATER_TAG = "updater";
 const MANIFEST_NAME = "latest.json";
@@ -47,10 +53,9 @@ async function api(route, init = {}) {
   // 也会让「先 import 再设环境变量」的用法失效。
   const token = process.env.GITEE_TOKEN;
   if (!token) throw new Error("缺少 GITEE_TOKEN 环境变量");
-  const response = await fetch(`${apiBase}${route}`, {
+  const response = await giteeFetch(`${apiBase}${route}`, {
     ...init,
     headers: { Authorization: `Bearer ${token}`, Accept: "application/json", ...init.headers },
-    signal: AbortSignal.timeout(GITEE_REQUEST_TIMEOUT_MS),
   });
   return response;
 }
@@ -106,7 +111,7 @@ async function removeAsset(release, { id, name }) {
 /** 下载附件内容；失败返回 null（调用方必须把 null 当成「无法确认」。 */
 async function downloadAsset(asset) {
   try {
-    const response = await fetch(asset.browser_download_url, { signal: AbortSignal.timeout(GITEE_REQUEST_TIMEOUT_MS) });
+    const response = await giteeFetch(asset.browser_download_url);
     if (!response.ok) return null;
     return Buffer.from(await response.arrayBuffer());
   } catch {
@@ -382,6 +387,7 @@ export { compareVersions, attach, parseManifest, replaceManifest, verifyBundle, 
 
 if (invokedDirectly()) {
   main().catch((error) => {
+    if (error?.cause?.code) console.error("底层请求错误", error.cause.code);
     console.error(error instanceof Error ? error.message : error);
     process.exit(1);
   });

@@ -19,6 +19,10 @@ on:
         description: "要发布的 tag（如 v2.4.7）；留空则用当前 ref"
         required: false
         type: string
+      gitee_run_id:
+        description: "仅补发 Gitee，填写原标签构建的 Actions Run ID，并指定 release_tag"
+        type: string
+        required: false
       mac_only:
         description: "只补发 macOS DMG（两种架构），跳过 Windows/Gitee"
         required: false
@@ -45,6 +49,7 @@ jobs:
   #   2. Gitee 单附件上限 100 MB，而 dmg 通常 90–110 MB，塞不进去，
   #      因此产物只发 GitHub Release，Gitee 那边不参与。
   build-macos:
+    if: "!inputs.gitee_run_id"
     name: build-macos (${{ matrix.arch }})
     strategy:
       # 一个架构失败不影响另一个：x64 的 Sharp 冒烟依赖 Rosetta，失败也能拿到 arm64
@@ -113,7 +118,7 @@ jobs:
           if-no-files-found: error
 
   build-windows:
-    if: github.event.inputs.mac_only != 'true'
+    if: github.event.inputs.mac_only != 'true' && !inputs.gitee_run_id
     runs-on: windows-latest
     # 主版的签名私钥放在 `image_key` 环境里，仓库级反而没有。声明同一个 environment
     # 才能读到环境级 secret；同时仓库级的同名 secret 仍然可用，两种放法都兼容。
@@ -266,7 +271,10 @@ jobs:
     # Gitee 令牌失效期间可在仓库 Variables 里设 SKIP_GITEE=true 跳过这一步，
     # GitHub 侧的 Windows / macOS 产物照常发布；令牌更新后改回 false 用
     # workflow_dispatch 填 release_tag 单独补发即可。
-    if: vars.SKIP_GITEE != 'true' && github.event.inputs.mac_only != 'true' && (startsWith(github.ref, 'refs/tags/') || github.event.inputs.release_tag != '')
+    if: >-
+      !cancelled() && vars.SKIP_GITEE != 'true' && github.event.inputs.mac_only != 'true' &&
+      ((needs.build-windows.result == 'success' && (startsWith(github.ref, 'refs/tags/') || inputs.release_tag)) ||
+       (inputs.gitee_run_id && inputs.release_tag && github.ref == 'refs/heads/main'))
     runs-on: ubuntu-latest
     # Gitee 令牌和签名私钥放在同一处，读法保持一致
     environment: image_key
@@ -286,6 +294,19 @@ jobs:
           path: release-source
           persist-credentials: false
 
+      - name: Verify original tagged build
+        if: inputs.gitee_run_id
+        env:
+          RUN_ID: ${{ inputs.gitee_run_id }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[0-9]+$ && "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" |
+            jq -e --arg sha "$(git -C release-source rev-parse HEAD)" --arg tag "$RELEASE_TAG" '
+              .head_sha == $sha and .head_branch == $tag and .event == "push" and
+              .path == ".github/workflows/release-hangtianai.yml"'
+
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -298,6 +319,8 @@ jobs:
         with:
           name: windows-hangtianai
           path: dist
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.gitee_run_id || github.run_id }}
 
       - name: Generate latest.json
         shell: bash
