@@ -1,3 +1,4 @@
+import { MIDJOURNEY_VERSIONS, MJ_GUIDE } from "./midjourney.js";
 import { BANANA_GUIDE, GEMINI_IMAGE_RATIOS, geminiSizes } from "./gemini-image.js";
 import { OPENAI_SIZE_PRESETS } from "./image-sizes.js";
 import { IMAGE_COMPLEXITIES } from "./gpt-image-parameters.js";
@@ -67,6 +68,7 @@ export function creativeModel(adapter: AdapterType, model: string, upload = true
     if (adapter === "gemini-content") extra.push("temperature", "topP", "topK", "maxOutputTokens", "responseModalities");
     const schema = parameters(fields, extra);
     if (schema.referenceImages) schema.referenceImages.maxItems = opts.references.max;
+    if (schema.midjourneyVersion) schema.midjourneyVersion.enum = [...MIDJOURNEY_VERSIONS];
     if (schema.quality) schema.quality.enum = [...opts.qualities];
     if (schema.imageSize && adapter === "gemini-content") schema.imageSize.enum = [...opts.imageSizes];
     const advanced = schema.seedreamOptions?.properties;
@@ -77,6 +79,7 @@ export function creativeModel(adapter: AdapterType, model: string, upload = true
     }
     return { fields, parameters: schema, maxImages: opts.references.max, maskImages: opts.mask?.max,
       ...(adapter === "gemini-content" && { ratios: GEMINI_IMAGE_RATIOS, imageSizes: opts.imageSizes }),
+      ...(adapter === "midjourney" && { guidance: MJ_GUIDE }),
       ...(opts.banana && { guidance: BANANA_GUIDE, layers: { requiresImage: true, svgSizes: geminiSizes(true, { layers: "svg" }) } }),
       ...(adapter === "seedream-image" && { ratios: SEEDREAM_RATIOS, imageSizes: SEEDREAM_SIZES,
         customSize: SEEDREAM_SIZE_HINT, defaults: { imageSize: SEEDREAM_DEFAULT_SIZE, watermark: SEEDREAM_DEFAULT_WATERMARK },

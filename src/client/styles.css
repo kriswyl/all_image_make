@@ -443,52 +443,62 @@ input::placeholder, textarea::placeholder { color: var(--muted-soft); }
   .onboarding-group, .onboarding-model { transition: none; }
 }
 
-/* Midjourney：排除内容单独占一行 */
-.mj-no-field { grid-column: 1 / -1; }
-
-/* Midjourney：放大 / 变体各排一个 2×2 小键盘，格子和原图象限一一对应；重绘单独一列 */
-.mj-quad-actions { width: min(340px, 100%); }
+/* MJ 四宫格保留象限位置，单图按放大和变体分组。 */
+.mj-quad-actions { width: fit-content; max-width: 100%; box-sizing: border-box; }
 .mj-actions { padding: 10px 12px 0; }
-.mj-quad-blocks { display: flex; align-items: flex-start; gap: 12px; }
+.mj-quad-blocks, .mj-quad-extras, .mj-action-group, .mj-grid-group {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  max-width: 100%;
+  gap: 6px;
+}
+.mj-quad-blocks { gap: 8px; }
+.mj-grid-group, .mj-action-group {
+  padding: 4px;
+  border-radius: var(--radius-card);
+  background: var(--surface-soft);
+  box-sizing: border-box;
+  gap: 2px;
+}
+.mj-grid-group > span { margin: 0 7px; font-size: 12px; color: var(--ink-soft); }
 .mj-quad-grid {
   display: grid;
-  grid-template-columns: repeat(2, 46px);
-  gap: 4px;
-  padding: 4px;
-  background: var(--surface-soft);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-control);
+  grid-template-columns: repeat(2, 36px);
+  gap: 3px;
 }
 .mj-quad-actions button {
   display: inline-flex;
-  min-width: 0;
-  min-height: 27px;
+  min-height: 32px;
   align-items: center;
   justify-content: center;
-  gap: 4px;
-  padding: 0 8px;
-  overflow: hidden;
+  gap: 6px;
+  padding: 0 11px;
   color: var(--ink-soft);
-  background: var(--surface);
-  border: 1px solid var(--line-strong);
-  border-radius: var(--radius-xs);
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
   font: inherit;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
   white-space: nowrap;
-  text-overflow: ellipsis;
   cursor: pointer;
-  transition: color var(--dur-1) var(--ease-out), background var(--dur-1) var(--ease-out), border-color var(--dur-1) var(--ease-out);
+  transition: color 150ms ease-out, background-color 150ms ease-out;
 }
-.mj-quad-grid button { width: 100%; }
-.mj-quad-actions button:hover:not(:disabled) {
-  color: var(--ink);
-  background: var(--surface-soft);
-  border-color: var(--line-hover);
+.mj-quad-grid button {
+  min-height: 25px;
+  padding: 0;
+  background: var(--surface);
+  border-radius: var(--radius-xs);
+  font-variant-numeric: tabular-nums;
 }
-.mj-quad-actions button:disabled { opacity: .45; cursor: not-allowed; }
-/* 和小键盘面板的 4px 内边距 + 1px 边框对齐，让重绘和 U1/V1 在同一条线上 */
-.mj-quad-extras { display: flex; flex-direction: column; gap: 4px; padding-top: 5px; }
+.mj-quad-actions button:hover:not(:disabled) { color: var(--ink); background: var(--surface-hover); }
+.mj-quad-actions button.mj-primary { color: var(--accent-contrast); background: var(--accent); font-weight: 600; }
+.mj-quad-actions button.mj-primary:hover:not(:disabled) { color: var(--accent-contrast); background: var(--accent-dark); }
+.mj-quad-actions button:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.mj-quad-actions button:disabled:not([aria-busy="true"]) { opacity: .45; cursor: not-allowed; }
+.mj-quad-actions button[aria-busy="true"] { cursor: progress; }
 
 /* 语音生成：风格输入占满参数行，快捷风格用小一号胶囊 */
 .tts-style-field { grid-column: 1 / -1; }

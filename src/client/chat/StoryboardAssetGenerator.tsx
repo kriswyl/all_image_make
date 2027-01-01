@@ -1,3 +1,4 @@
+import { MIDJOURNEY_VERSIONS } from "../../shared/midjourney";
 import { BananaOptionsFields } from "../ui/BananaOptionsFields";
 import { geminiSizes, GEMINI_IMAGE_RATIOS, supportsBanana3 } from "../../shared/gemini-image";
 import { SelectField, SuggestInput } from "../ui/SelectMenu";
@@ -170,7 +171,7 @@ export function StoryboardAssetGenerator({ sessionId, visible, kind, item, style
         {gemini || mj ? <label>画幅比例<SuggestInput ariaLabel="画幅比例" suggestions={gemini ? [...GEMINI_IMAGE_RATIOS] : ["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9"]}
           value={params.aspectRatio} disabled={generating} placeholder="自动，或输入 16:9" onChange={value => updateParam("aspectRatio", value)} /></label> : null}
         {gemini ? <label>输出尺寸<SelectField ariaLabel="输出尺寸" value={params.imageSize} disabled={generating} onChange={selected => updateParam("imageSize", selected)}><option value="">自动</option>{geminiSizes(banana).map(value => <option key={value}>{value}</option>)}</SelectField></label> : null}
-        {mj ? <label>模型版本<SelectField ariaLabel="模型版本" value={params.midjourneyVersion} disabled={generating} onChange={selected => updateParam("midjourneyVersion", selected)}><option value="">默认</option>{["8.2", "7", "6.1", "6"].map((value) => <option key={value}>{value}</option>)}</SelectField></label> : null}
+        {mj ? <label>模型版本<SelectField ariaLabel="模型版本" value={params.midjourneyVersion} disabled={generating} onChange={selected => updateParam("midjourneyVersion", selected)}><option value="">默认</option>{MIDJOURNEY_VERSIONS.map((value) => <option key={value}>{value}</option>)}</SelectField></label> : null}
       </div>
       <details className="story-generator-advanced"><summary>高级参数<ChevronDown size={14} /></summary><div className="story-generator-grid">
         {banana && <BananaOptionsFields textOnly value={params.bananaOptions} onChange={value => updateParam("bananaOptions", value)} disabled={generating} />}

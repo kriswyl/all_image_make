@@ -328,23 +328,18 @@ export function registerGenerationRoutes(app: Express, db: AppDatabase, runner: 
       return res.status(409).json(fail("REMOTE_TASK_MISSING", "这个任务没有上游任务 id，不能继续操作"));
     }
     const input = midjourneyActionSchema.parse(req.body ?? {});
-    const model = midjourneyModelForCustomId(input.customId, input.label);
-    if (!model) return res.status(400).json(fail("MJ_ACTION_UNKNOWN", "这个 Midjourney 按钮需要额外输入，暂不支持"));
-    // 只接受父任务里真实出现过的按钮，不让前端自己拼 customId
-    let buttons: Array<{ customId?: unknown }> = [];
-    try {
-      const meta = parent.remoteMeta ? JSON.parse(parent.remoteMeta) as Record<string, unknown> : {};
-      const midjourney = meta.midjourney as Record<string, unknown> | undefined;
-      if (Array.isArray(midjourney?.buttons)) buttons = midjourney.buttons as Array<{ customId?: unknown }>;
-    } catch {
-      buttons = [];
-    }
-    if (!buttons.some((button) => button.customId === input.customId)) {
+    // 使用父任务真实按钮和版本，不依赖客户端翻译后的文案。
+    const buttons = db.getTaskView(parent.id)?.remoteMeta?.midjourney?.buttons;
+    const original = Array.isArray(buttons) && buttons.find(button => button?.customId === input.customId);
+    if (!original) {
       return res.status(400).json(fail("MJ_ACTION_INVALID", "这个按钮不属于该 Midjourney 任务"));
     }
+    const model = midjourneyModelForCustomId(input.customId, typeof original.label === "string" ? original.label : undefined);
+    if (!model) return res.status(400).json(fail("MJ_ACTION_UNKNOWN", "这个 Midjourney 按钮需要额外输入，暂不支持"));
     const task = await runner.create({
       channelId: channel.id,
       model,
+      ...(original.v9 && { midjourneyVersion: "9" }),
       prompt: input.label?.trim() || "Midjourney 后续操作",
       midjourneyAction: {
         taskId: parent.remoteTaskId,

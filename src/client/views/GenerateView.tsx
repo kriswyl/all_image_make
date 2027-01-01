@@ -22,7 +22,7 @@ import {
   MAX_FRAME_COUNT, MAX_FRAME_DURATION_MS, MIN_FRAME_COUNT, MIN_FRAME_DURATION_MS,
   type ImageOutputFormat,
 } from "../../shared/image-formats";
-import { isMidjourneyActionModel } from "../../shared/midjourney";
+import { MIDJOURNEY_VERSIONS, isMidjourneyActionModel } from "../../shared/midjourney";
 import { ImageResultWorkspace } from "./ImageResultWorkspace";
 import { ImagePromptComposer, invalidImageMention, remapImageMentions } from "./ImagePromptComposer";
 import "./image-workbench.css";
@@ -57,7 +57,7 @@ const geminiRatioOptions = ["auto", ...GEMINI_IMAGE_RATIOS].map(value => ({ valu
 const seedreamSizeOptions: SelectOption[] = [...SEEDREAM_SIZES.map(value => ({ value, label: value })), { value: "custom", label: "自定义" }];
 const seedreamRatioOptions = aspectRatioOptions.filter(option => option.value === "auto" || SEEDREAM_RATIOS.some(ratio => ratio === option.value));
 const mjVersionOptions: SelectOption[] = [
-  { value: "", label: "默认" }, { value: "8.2", label: "8.2" }, { value: "7", label: "7" }, { value: "6.1", label: "6.1" }, { value: "6", label: "6" },
+  { value: "", label: "默认" }, ...MIDJOURNEY_VERSIONS.map(value => ({ value, label: value })),
 ];
 const backgroundOptions: SelectOption[] = [
   { value: "auto", label: "自动" }, { value: "opaque", label: "不透明" }, { value: "transparent", label: "透明" },
@@ -454,8 +454,8 @@ export function GenerateView(props: {
                         onChange={setAdvancedSeedream} watermark={watermark} onWatermarkChange={setWatermark} disabled={submitting} /> : null}
                       {isMidjourney ? (
                         <p className="mode-hint">
-                          提示词支持 Midjourney 原生参数（如 <code>--ar 16:9</code>、<code>--v 7</code>、<code>--no text</code>）；
-                          参考图会切换到图生图，只使用第一张。默认生成一张四宫格。
+                          提示词支持 Midjourney 原生参数（如 <code>--ar 16:9</code>、<code>--v 9</code>、<code>--no text</code>）；
+                          参考图会切换到图生图，只使用第一张。默认生成一张四宫格。V9 先用 U1–U4 选图，再在单图上点「4K 放大」。后续操作可能单独计费。
                         </p>
                       ) : null}
                       {isMidjourney ? (

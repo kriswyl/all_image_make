@@ -240,7 +240,7 @@ function midjourneyPrompt(input: GenerationInput) {
   if (!/--\s*ar\s+\S+/i.test(prompt) && input.aspectRatio && input.aspectRatio !== "auto") {
     prompt += ` --ar ${input.aspectRatio}`;
   }
-  if (input.midjourneyVersion?.trim() && !/--\s*v\s+\S+/i.test(prompt)) {
+  if (input.midjourneyVersion?.trim() && !/--\s*(?:v|version)\s+\S+/i.test(prompt)) {
     prompt += ` --v ${input.midjourneyVersion.trim()}`;
   }
   if (input.negativePrompt?.trim() && !/--\s*no\s+/i.test(prompt)) {

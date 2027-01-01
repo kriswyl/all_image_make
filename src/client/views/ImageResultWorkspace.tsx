@@ -36,9 +36,9 @@ export function ImageResultWorkspace({ task, tasks, references, onDiagnostics, o
   const historyListRef = useRef<HTMLDivElement>(null);
   const historyListId = useId();
   const historyScroll = useRef<{ taskId: string; fraction: number; atTop: boolean; restoredTop?: number } | null>(null);
-  const midjourneyButtons = task?.model === "mj_upscale"
-    ? []
-    : midjourneyUsableButtons(task?.remoteMeta?.midjourney?.buttons ?? []);
+  // U1–U4 选图与真正的放大共用 mj_upscale。单图仅排除渠道重复返回的四宫格按钮。
+  const midjourneyButtons = midjourneyUsableButtons(task?.remoteMeta?.midjourney?.buttons ?? [])
+    .filter(button => task?.model !== "mj_upscale" || !/^[UV]\s*[1-4]$/i.test(button.label?.trim() ?? ""));
   const continueQuery = task?.errorCode === "VIDEO_TIMEOUT";
   // 生成中的任务占据固定位置，完成后原位变成缩略图。
   const recentTasks = tasks.slice(0, 12);

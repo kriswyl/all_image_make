@@ -1199,10 +1199,18 @@ Midjourney 后续操作单独列出，mj_upscale、mj_variation、mj_reroll。
     },
     "midjourneyVersion": {
       "type": "string",
-      "maxLength": 20
+      "maxLength": 20,
+      "enum": [
+        "9",
+        "8.2",
+        "7",
+        "6.1",
+        "6"
+      ]
     }
   },
-  "maxImages": 1
+  "maxImages": 1,
+  "guidance": "支持图生图、原生参数 --ar/--v/--no 和 U/V/R。V9 用 --v 9，先从四宫格用 U1–U4 选图，再用单图返回的 Upscale (Subtle) 请求 4K，不能直接指定 4K 尺寸。后续动作可能另计费。"
 }
 ```
 

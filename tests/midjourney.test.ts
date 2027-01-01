@@ -4,6 +4,7 @@ import { asyncProviderSpec } from "../src/server/async-providers";
 import { buildCapabilityAliases } from "../src/server/capabilities";
 import {
   groupMidjourneyButtons,
+  isMjV9,
   midjourneyButtonLabel,
   midjourneyModelForCustomId,
   midjourneyQuadrant,
@@ -31,6 +32,26 @@ function request(input: Partial<GenerationInput> = {}) {
 }
 
 describe("Midjourney 请求体", () => {
+  it("V9 先选图，再用单图任务自己的按钮请求 4K", () => {
+    expect(request({ midjourneyVersion: "9", aspectRatio: "16:9" }).body)
+      .toEqual({ prompt: "a cat --ar 16:9 --v 9" });
+    expect(request({ midjourneyVersion: "9", prompt: "a cat --version 7" }).body)
+      .toEqual({ prompt: "a cat --version 7" });
+    expect(isMjV9("a cat --version 7", "9")).toBe(false);
+    expect(isMjV9("a cat --v 9", undefined)).toBe(true);
+    const select = { label: "U1", customId: "MJ::JOB::upsample::1::grid", v9: true };
+    const enlarge = { label: "Upscale (Subtle)", customId: "MJ::JOB::upscale::1::single", v9: true };
+    expect(midjourneyButtonLabel(select)).toBe("选图 U1");
+    expect(midjourneyButtonLabel(enlarge)).toBe("4K 放大");
+    expect(groupMidjourneyButtons([enlarge]).extras).toEqual([enlarge]);
+    expect(midjourneyModelForCustomId("opaque", select.label)).toBe("mj_upscale");
+    for (const [taskId, button] of [["grid", select], ["single", enlarge]] as const) {
+      const action = { taskId, customId: button.customId };
+      const built = request({ model: "mj_upscale", midjourneyVersion: "9", midjourneyAction: action });
+      expect(built.url).toMatch(/\/mj\/submit\/action$/);
+      expect(built.body).toEqual(action);
+    }
+  });
   it("文生图走 /mj/submit/imagine，原生参数留在 prompt 里", () => {
     const built = request({ prompt: "a cat", aspectRatio: "16:9", midjourneyVersion: "7", negativePrompt: "text" });
     expect(built.url).toBe("https://api.tiantoken.com/mj/submit/imagine");

@@ -16,7 +16,7 @@ import { GEMINI_IMAGE_RATIOS } from "../shared/gemini-image.js";
  */
 import type { AdapterType, TaskKind } from "../shared/types.js";
 import { channelKindOf } from "../shared/kinds.js";
-import { isMidjourneyActionModel } from "../shared/midjourney.js";
+import { MJ_GUIDE, isMidjourneyActionModel } from "../shared/midjourney.js";
 import { OPENAI_SIZE_PRESETS } from "../shared/image-sizes.js";
 import { SEEDREAM_ADAPTER, SEEDREAM_RATIOS, SEEDREAM_SIZES } from "../shared/seedream.js";
 import { matchModelAlias } from "../shared/model-alias.js";
@@ -125,7 +125,7 @@ const IMAGE_NOTES: Partial<Record<AdapterType, string>> = {
   "openai-chat-image": "图生图=✔",
   "gemini-content": "图生图=✔",
   "generic-json": "图生图=✔",
-  midjourney: "原生参数(--ar/--v/--no)  图生图=✔  结果=四宫格  支持 U/V/R 后续动作",
+  midjourney: MJ_GUIDE,
 };
 
 /** 同样只能手写：助手工具够不到、但工作台里存在的模式 */

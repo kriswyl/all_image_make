@@ -1,3 +1,4 @@
+import { isMjV9 } from "../shared/midjourney.js";
 import { configuredChannelName } from "../shared/provider-presets.js";
 import type { DatabaseSync } from "node:sqlite";
 import type { AdapterType, Diagnostic, RequestDiagnosticTrace, Task, TaskKind, TaskStatus } from "../shared/types.js";
@@ -291,6 +292,11 @@ export class TaskRepository {
   private taskView(task: TaskRow, assets = this.assets.listAssets(task.id)): Task {
     const input = parseJson<Record<string, unknown>>(task.inputJson, {});
     const effectiveParameters = parseJson<Record<string, unknown> | null>(task.effectiveJson, null);
+    const remoteMeta = task.remoteMeta ? parseJson<NonNullable<Task["remoteMeta"]>>(task.remoteMeta, {}) : undefined;
+    const mj = remoteMeta?.midjourney;
+    if (mj && Array.isArray(mj.buttons) && isMjV9([mj.promptEn, task.prompt].join(" "), input.midjourneyVersion)) {
+      mj.buttons = mj.buttons.map(button => ({ ...button, v9: true }));
+    }
     // 工作台也要「看得见」（需求.md 问题 1 D）：核对用的是任务自己落库的两份原料——
     // input_json 是请求时写的，effective_json 是**发送前**就存下的脱敏请求体。
     // 适配器认不出来（渠道已删除、上传素材的空 channel_id）就不硬猜，如实不给这一项。
@@ -310,7 +316,7 @@ export class TaskRepository {
       attemptCount: task.attemptCount, errorCode: task.errorCode, errorMessage: task.errorMessage,
       ...(canRecoverVideoSubmission(task) ? { canRecoverVideo: true } : {}),
       ...(task.remoteTaskId ? { upstreamTaskId: task.remoteTaskId } : {}),
-      ...(task.remoteMeta ? { remoteMeta: parseJson<NonNullable<Task["remoteMeta"]>>(task.remoteMeta, {}) } : {}),
+      ...(remoteMeta ? { remoteMeta } : {}),
       assets: assets.map((asset) => this.assets.assetView(asset)),
       createdAt: task.createdAt, startedAt: task.startedAt, finishedAt: task.finishedAt,
     };

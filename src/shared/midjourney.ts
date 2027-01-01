@@ -5,6 +5,12 @@
  * 不能当成普通生图模型出现在模型下拉里，否则用户会选到一个必须先有任务的模型。
  */
 
+export const MIDJOURNEY_VERSIONS = ["9", "8.2", "7", "6.1", "6"] as const;
+export const MJ_GUIDE = "支持图生图、原生参数 --ar/--v/--no 和 U/V/R。V9 用 --v 9，先从四宫格用 U1–U4 选图，再用单图返回的 Upscale (Subtle) 请求 4K，不能直接指定 4K 尺寸。后续动作可能另计费。";
+export function isMjV9(prompt: string, version: unknown) {
+  const flag = /--\s*(?:v|version)\s+(\S+)/i.exec(prompt);
+  return /^9(?:\.0)?$/.test(flag?.[1] ?? String(version ?? "").trim());
+}
 export const MIDJOURNEY_SUBMIT_MODELS = ["mj_imagine", "mj_edits"] as const;
 export const MIDJOURNEY_ACTION_MODELS = ["mj_upscale", "mj_variation", "mj_reroll"] as const;
 export const MIDJOURNEY_MODELS = [
@@ -21,6 +27,7 @@ export function isMidjourneyActionModel(model: string): model is MidjourneyActio
 }
 
 export interface MidjourneyButton {
+  v9?: boolean;
   customId: string;
   label?: string;
   emoji?: string;
@@ -47,7 +54,7 @@ export type MidjourneyActionKind = "upscale" | "variation" | "reroll";
 export function midjourneyActionKind(customId: string, label?: string): MidjourneyActionKind | null {
   const text = `${customId} ${label ?? ""}`.toLowerCase();
   if (/region|inpaint|modal|zoom|pan|animate|custom\s*zoom/.test(text)) return null;
-  if (/upsample|upscale/.test(text)) return "upscale";
+  if (/upsample|upscale/.test(text) || /^u[1-4]$/i.test(label?.trim() ?? "")) return "upscale";
   if (/variation/.test(text)) return "variation";
   if (/reroll/.test(text)) return "reroll";
   return null;
@@ -74,6 +81,8 @@ export function midjourneyButtonLabel(button: MidjourneyButton): string {
   if (!kind) return label || "操作";
   if (kind === "reroll") return "重绘";
   if (kind === "upscale") {
+    if (/\b4k\b/i.test(label) || (button.v9 && /subtle/i.test(label))) return "4K 放大";
+    if (button.v9 && /^U[1-4]$/i.test(label)) return `选图 ${label}`;
     if (/subtle/i.test(label)) return "放大（细腻）";
     if (/creative|strong/i.test(label)) return "放大（创意）";
     return /^U\d/i.test(label) ? `放大 ${label}` : "放大";
@@ -94,6 +103,8 @@ export const MIDJOURNEY_QUADRANT_NAMES = ["左上", "右上", "左下", "右下"
 export function midjourneyQuadrant(button: MidjourneyButton): number | null {
   const fromLabel = /^[UV]\s*([1-4])\b/i.exec(button.label?.trim() ?? "");
   if (fromLabel) return Number(fromLabel[1]);
+  // 单图动作 ID 也可能包含 ::1::，不能把细腻放大和创意放大归入 U1。
+  if (/subtle|creative|strong|\b4k\b/i.test(button.label ?? "")) return null;
   // 部分渠道的 label 只有 Upscale，但 customId 里仍带象限号：MJ::JOB::upsample::3::hash
   const fromId = /::([1-4])::/.exec(button.customId);
   return fromId ? Number(fromId[1]) : null;
@@ -131,12 +142,14 @@ export function groupMidjourneyButtons(buttons: MidjourneyButton[]): MidjourneyB
 
 export function midjourneyActionTooltip(button: MidjourneyButton): string {
   const label = midjourneyButtonLabel(button);
+  if (label === "4K 放大") return "请求 4K 放大，可能另计费，实际尺寸以渠道返回为准";
   const kind = midjourneyActionKind(button.customId, button.label);
   const index = midjourneyQuadrant(button);
   if (!index || !kind) {
     return kind === "reroll" ? "重新生成一组四宫格" : `用 Midjourney 继续：${label}`;
   }
   const position = MIDJOURNEY_QUADRANT_NAMES[index - 1];
+  if (button.v9 && kind === "upscale") return `选择第 ${index} 张（${position}），选图后可继续放大`;
   return kind === "upscale"
     ? `放大第 ${index} 张（四宫格${position}）`
     : `以第 ${index} 张生成变体（四宫格${position}）`;

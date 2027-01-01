@@ -685,7 +685,13 @@ it("切历史与切本次候选互相独立，历史 MJ 操作跟随选中的任
       { label: "区域变体", customId: "MJ::JOB::variation::region::example" },
     ] } },
   };
-  const upscale = { ...task("upscale", mjChannel, [asset("large", "upscale")]), model: "mj_upscale", remoteMeta: mj.remoteMeta };
+  const subtle = "MJ::JOB::upsample_v9_2x_subtle::1::single";
+  const upscale = { ...task("upscale", mjChannel, [asset("large", "upscale")]), model: "mj_upscale",
+    remoteMeta: { midjourney: { buttons: [
+      ...mj.remoteMeta.midjourney.buttons,
+      { label: "Upscale (Subtle)", customId: subtle, v9: true },
+      { label: "Upscale (Creative)", customId: "MJ::JOB::upsample_v9_2x_creative::1::single", v9: true },
+    ] } } };
   const onTask = vi.fn();
   const submit = vi.spyOn(api, "midjourneyAction").mockResolvedValue(upscale);
   const generate = vi.spyOn(api, "generate").mockResolvedValue(first);
@@ -753,6 +759,11 @@ it("切历史与切本次候选互相独立，历史 MJ 操作跟随选中的任
     await click('.image-mj-actions button[aria-label="放大 U1"]');
     expect(submit).toHaveBeenCalledWith("mj", "MJ::JOB::upsample::1::example", "放大 U1");
     expect(container.querySelector(".image-preview-trigger img")?.getAttribute("src")).toBe("/thumb/large");
+    expect(Array.from(container.querySelectorAll(".image-mj-actions button"), b => b.textContent)).toEqual(["4K 放大", "创意放大"]);
+    expect(container.querySelector(".image-mj-actions .mj-primary")?.textContent).toBe("4K 放大");
+    submit.mockResolvedValueOnce({ ...upscale, id: "finished", remoteMeta: null });
+    await click(".image-mj-actions .mj-primary");
+    expect(submit).toHaveBeenLastCalledWith("upscale", subtle, "4K 放大");
     expect(container.querySelector(".image-mj-actions")).toBeNull();
     await click(".image-submit");
     expect(generate).toHaveBeenCalledWith(expect.objectContaining({
