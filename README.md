@@ -4,7 +4,7 @@
 >
 > 本项目源码公开，但**未采用任何开源许可证**（All rights reserved）。你可以阅读、学习；如需二次开发、修改或分发，**请注明原作者 ChatCanvas / kriswyl，并附上本仓库链接**。未经授权不得用于商业售卖。
 
-当前源码版本为 `2.5.0`。Windows x64 安装包和 macOS Apple Silicon DMG 可从发布页下载。 [GitHub Releases](https://github.com/kriswyl/all_image_make/releases) · [Gitee 镜像](https://gitee.com/cqgsdx_0/chatcanvas-releases/releases)
+当前源码版本为 `2.5.1`。Windows x64 安装包和 macOS Apple Silicon DMG 可从发布页下载。 [GitHub Releases](https://github.com/kriswyl/all_image_make/releases) · [Gitee 镜像](https://gitee.com/cqgsdx_0/chatcanvas-releases/releases)
 
 ChatCanvas 是一个集成 **AI 助手、文档处理和无限画布** 的本地桌面客户端。使用自己配置的对话和生成渠道，在同一会话里制作 PPT、编辑表格，或生成图片、视频、音乐和配音。任务记录和生成文件保存在本机。
 
