@@ -26,6 +26,7 @@ export function cancelBoardTask(db: AppDatabase, runner: TaskRunner, boardId: st
 }
 
 export async function retryBoardTask(input: {
+  intent?: "restore" | "regenerate";
   db: AppDatabase;
   runner: TaskRunner;
   boardId: string;
@@ -33,7 +34,8 @@ export async function retryBoardTask(input: {
 }): Promise<{ task: Task; resultNodeIds: string[]; configNodeId: string }> {
   const rows = requireBoardTask(input.db, input.boardId, input.taskId);
   const resultNodeIds = rows.map((row) => row.resultNodeId);
-  const task = await input.runner.retry(input.taskId);
+  const task = input.intent === "restore" ? input.runner.continuePolling(input.taskId)
+    : await input.runner.retry(input.taskId, input.intent === "regenerate");
   if (task.id !== input.taskId) {
     input.db.addBoardTaskRows({
       taskId: task.id,

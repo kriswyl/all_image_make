@@ -42,7 +42,7 @@ async function startMock() {
       if (req.method === "POST" && url.pathname === "/v1/chat/completions") {
         chatCalls += 1;
         const plan = chatCalls === 1
-          ? { tool: "generate_image", args: { prompt: "a cat" }, say: "这就画。" }
+          ? { tool: "generate_image", args: { prompt: "a cat", midjourneyVersion: "9" }, say: "这就画。" }
           : { tool: "reply", args: { text: "画好了。" }, say: "画好了。" };
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: JSON.stringify(plan) } }] }));
@@ -79,7 +79,7 @@ async function startMock() {
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("Mock server did not start");
   origin = `http://127.0.0.1:${address.port}`;
-  return { origin, submits };
+  return { origin, submits, calls: () => chatCalls };
 }
 
 async function waitForTask(app: ReturnType<typeof createApp>["app"], id: string): Promise<Task> {
@@ -181,6 +181,24 @@ describe("Midjourney 对话结果", () => {
     expect(context.agent.isRunning(conversationId)).toBe(false);
     expect(row).toBeTruthy();
     expect(row!.toolResult?.data?.midjourneyButtons).toHaveLength(3);
-    expect(row!.toolResult?.data?.midjourneyTaskId).toBeTruthy();
+    expect(mock.submits[0].body.prompt).toContain("--v 9");
+    const parent = row!.toolResult!.data!.midjourneyTaskId!;
+    expect(parent).toBeTruthy();
+    const calls = mock.calls();
+    const body = { customId: "MJ::JOB::upsample::1::abc", operationKey: crypto.randomUUID() };
+    const click = () => request(app).post(`/api/generations/${parent}/action`).send(body).expect(202);
+    const [a, b] = await Promise.all([click(), click()]);
+    const childId = a.body.data.id;
+    expect(b.body.data.id).toBe(childId);
+    const child = await waitForTask(app, childId);
+    expect(child.status).toBe("succeeded");
+    expect((await click()).body.data.id).toBe(childId);
+    const messages = (await request(app).get(`/api/conversations/${conversationId}`)).body.data.messages;
+    const cards = messages.filter((m: {taskId: string}) => m.taskId === childId);
+    expect(cards).toHaveLength(1);
+    expect(cards[0]).toMatchObject({ status: "ok", assetId: child.assets[0].id, toolResult: { data: { manualMidjourney: true } } });
+    await request(app).post(`/api/generations/${childId}/action`).send(body).expect(400);
+    expect(mock.submits).toHaveLength(2);
+    expect(mock.calls()).toBe(calls);
   }, 20_000);
 });

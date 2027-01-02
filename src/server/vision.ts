@@ -219,6 +219,22 @@ const previewJobs = new Map<string, Promise<Buffer | null>>();
 const thumbnailJobs = new Map<string, Promise<string | null>>();
 const failedThumbnails = new Map<string, number>();
 
+// Bound preheating independently of interactive preview requests.
+let warming = 0;
+export async function warmLargePreview(db: AppDatabase, asset: AssetRow, file: string) {
+  if (warming >= 2 || db.isClosed) return;
+  warming++;
+  try {
+    const handle = await fs.open(file, "r");
+    const size = await handle.read(Buffer.alloc(65536), 0, 65536, 0)
+      .then(({ buffer, bytesRead }) => rasterDimensions(buffer.subarray(0, bytesRead)))
+      .finally(() => handle.close());
+    if (!size || Math.max(size.width, size.height) <= ASSET_PREVIEW_MAX_EDGE) return;
+    const preview = await readAssetPreview(db, asset);
+    if (preview && !db.isClosed && db.getAsset(asset.id)) await ensureThumbnail(db, asset, preview);
+  } finally { warming--; }
+}
+
 export async function readAssetPreview(db: AppDatabase, asset: AssetRow): Promise<Buffer | null> {
   const key = `${db.thumbsDir}:${asset.id}:${asset.sha256}`;
   const existing = previewCache.get(key);
@@ -234,8 +250,7 @@ export async function readAssetPreview(db: AppDatabase, asset: AssetRow): Promis
     const file = assetAbsolutePath(db, asset);
     if (!file) return null;
     const output = await withImageWork(async () => {
-      const source = await readFileOrNull(file);
-      return source ? sharpJpegPreview(source, ASSET_PREVIEW_MAX_EDGE, 86, true) : null;
+      return sharpJpegPreview(file, ASSET_PREVIEW_MAX_EDGE, 86, true);
     });
     if (!output || db.isClosed || !db.getAsset(asset.id)) return null;
     previewCache.set(key, output);
@@ -252,7 +267,7 @@ export async function readAssetPreview(db: AppDatabase, asset: AssetRow): Promis
 }
 
 /** 缓存缺失时按素材合并请求，失败短期内不重复解码。 */
-export async function ensureThumbnail(db: AppDatabase, asset: AssetRow): Promise<string | null> {
+export async function ensureThumbnail(db: AppDatabase, asset: AssetRow, preview?: Buffer): Promise<string | null> {
   if (asset.thumbPath) {
     const existing = await readFileOrNull(thumbAbsolutePath(db, asset.thumbPath));
     if (existing && detectImageMime(existing) === "image/jpeg") return asset.thumbPath;
@@ -264,7 +279,7 @@ export async function ensureThumbnail(db: AppDatabase, asset: AssetRow): Promise
   if ((failedThumbnails.get(key) ?? 0) > Date.now() || thumbnailJobs.size + previewJobs.size >= 8) return null;
   const job = (async () => {
     const sourcePath = assetAbsolutePath(db, asset);
-    const fileName = sourcePath && await writeRasterPreview(db, async () => db.isClosed ? null : readFileOrNull(sourcePath), THUMB_MAX_EDGE, THUMB_QUALITY, `${asset.id}.jpg`);
+    const fileName = sourcePath && await writeRasterPreview(db, preview ?? (async () => db.isClosed ? null : readFileOrNull(sourcePath)), THUMB_MAX_EDGE, THUMB_QUALITY, `${asset.id}.jpg`);
     if (!fileName) {
       if (failedThumbnails.size >= 256) failedThumbnails.delete(failedThumbnails.keys().next().value!);
       failedThumbnails.set(key, Date.now() + 60_000);

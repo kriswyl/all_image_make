@@ -1,3 +1,4 @@
+import { NumericDraftInput } from "./ui/NumericDraftInput";
 import { BRAND } from "../shared/brand.generated";
 import { LoadingIndicator } from "./ui/LoadingIndicator";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -541,8 +542,8 @@ export function MusicGenerateView(props: {
                 <div className="field-row">
                   <label className="field">
                     <span>BPM</span>
-                    <input type="number" min={20} max={300} placeholder="99" value={soundTempo}
-                      onChange={(event) => setSoundTempo(event.target.value === "" ? "" : Number(event.target.value))}
+                    <NumericDraftInput min={20} max={300} placeholder="99" allowEmpty value={soundTempo === "" ? undefined : soundTempo}
+                      onChange={value => setSoundTempo(value ?? "")}
                       disabled={submitting} />
                   </label>
                   <label className="field">
@@ -572,9 +573,9 @@ export function MusicGenerateView(props: {
                 ) : null}
                 <label className="field">
                   <span>提交请求超时（秒）</span>
-                  <input
-                    type="number" min={60} max={1800} step={30}
-                    value={timeoutSeconds} onChange={(event) => setTimeoutSeconds(Number(event.target.value) || 900)}
+                  <NumericDraftInput
+                    min={60} max={1800} step={30}
+                    value={timeoutSeconds} onChange={(value) => { if (value !== undefined) setTimeoutSeconds(value); }}
                     disabled={submitting}
                   />
                 </label>

@@ -1,3 +1,4 @@
+import { useWorkspaceActive } from "../WorkspaceSurface";
 import { LoadingIndicator } from "../ui/LoadingIndicator";
 import { cloneElement, isValidElement, useCallback, useEffect, useRef, useState } from "react";
 import type { CSSProperties, HTMLAttributes, ReactElement, ReactNode } from "react";
@@ -214,6 +215,7 @@ export function VideoComposer(props: VideoComposerProps) {
     channel, adapter, caps, modes, spec, draft, bucket, maxImages, submitting, reading,
     dropActive, dropProps, notice, expanded, onExpandedChange, onDraftChange, onModeChange,
   } = props;
+  const active = useWorkspaceActive();
   const [modeMenuOpen, setModeMenuOpen] = useState(false);
   const [paramsOpen, setParamsOpen] = useState(false);
   const [mentionOpen, setMentionOpen] = useState(false);
@@ -236,6 +238,15 @@ export function VideoComposer(props: VideoComposerProps) {
    */
   const [keyboardFocus, setKeyboardFocus] = useState(false);
   useEffect(() => {
+    if (!active) {
+      setAssetMenu(null);
+      setDetail(null);
+      setChipDetail(null);
+      setModeMenuOpen(false);
+      setParamsOpen(false);
+      setMentionOpen(false);
+      return;
+    }
     const onKeyDown = (event: KeyboardEvent) => { if (event.key === "Tab") setKeyboardFocus(true); };
     const onPointerDown = () => setKeyboardFocus(false);
     window.addEventListener("keydown", onKeyDown, true);
@@ -244,7 +255,7 @@ export function VideoComposer(props: VideoComposerProps) {
       window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("pointerdown", onPointerDown, true);
     };
-  }, []);
+  }, [active]);
   const modeChipRef = useRef<HTMLButtonElement | null>(null);
   const paramChipRef = useRef<HTMLButtonElement | null>(null);
   const mentionButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -308,10 +319,11 @@ export function VideoComposer(props: VideoComposerProps) {
   // 拿它的宽度算每页容量会只剩 1 格，展开后一页一张反倒全乱了。
   const measureStrip = useCallback(() => setStripWidth(bodyRef.current?.clientWidth ?? 0), []);
   useEffect(() => {
+    if (!active) return;
     measureStrip();
     window.addEventListener("resize", measureStrip);
     return () => window.removeEventListener("resize", measureStrip);
-  }, [measureStrip]);
+  }, [active, measureStrip]);
   useEffect(() => { measureStrip(); }, [mediaCount, measureStrip]);
 
   const [assetPage, setAssetPage] = useState(0);
@@ -606,7 +618,7 @@ export function VideoComposer(props: VideoComposerProps) {
 
   // 折叠的是最近 3 张叠成的一摞，角标写总数；展开后才按页摊成一排，配合两侧箭头翻页。
   // 不把全部素材都叠进去：三张以上再叠只是重复边缘，看不出有几张，角标反而更清楚。
-  const shownTiles = stacked ? tiles.slice(-3) : pageTiles;
+  const shownTiles = !active ? [] : stacked ? tiles.slice(-3) : pageTiles;
   const stripTiles = stacked
     ? shownTiles.map((tile, index) => isValidElement(tile)
       ? cloneElement(tile as ReactElement<{ style?: CSSProperties }>, {

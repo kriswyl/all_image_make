@@ -70,6 +70,12 @@ export function midjourneyModelForCustomId(customId: string, label?: string): Mi
 }
 
 /** 只保留能直接执行的按钮 */
+export function midjourneyTaskButtons(model: string | undefined, buttons: MidjourneyButton[]): MidjourneyButton[] {
+  return midjourneyUsableButtons(buttons).filter(
+    (button) => model !== "mj_upscale" || midjourneyQuadrant(button) === null || midjourneyActionKind(button.customId, button.label) === "reroll",
+  );
+}
+
 export function midjourneyUsableButtons(buttons: MidjourneyButton[]): MidjourneyButton[] {
   return buttons.filter((button) => midjourneyActionKind(button.customId, button.label) !== null);
 }

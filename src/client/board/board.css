@@ -731,6 +731,14 @@
   background: var(--surface);
   box-shadow: var(--shadow-card);
 }
+.board-canvas-popup {
+  box-sizing: border-box;
+  max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  user-select: none;
+}
 .board-context-menu button {
   display: flex;
   align-items: center;

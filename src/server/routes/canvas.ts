@@ -382,6 +382,7 @@ export function registerCanvasRoutes(app: Express, db: AppDatabase, runner: Task
 
   app.post("/api/boards/:id/tasks/:taskId/retry", asyncHandler(async (req, res) => {
     res.json(ok(await retryBoardTask({
+      intent: req.body?.intent,
       db,
       runner,
       boardId: routeParam(req.params.id),

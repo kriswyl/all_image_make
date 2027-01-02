@@ -1,3 +1,4 @@
+import { useWorkspaceActive } from "./WorkspaceSurface";
 import { videoOptions } from "../shared/creative-options";
 import { useCallback, useMemo, useEffect, useState } from "react";
 import { Film, Plus } from "lucide-react";
@@ -245,7 +246,7 @@ export function VideoGenerateView(props: {
     if (files.length > room) { props.onToast("error", `当前模式最多 ${maxImages} 张图，还可添加 ${room} 张`); return; }
     addImages(files);
   }, [submitting, reading, maxImages, bucket.images.length, addImages, props]);
-  const imagePasteEnabled = Boolean(adapterType) && !submitting && !reading && maxImages > 0;
+  const imagePasteEnabled = useWorkspaceActive() && Boolean(adapterType) && !submitting && !reading && maxImages > 0;
   useImagePaste(pasteImages, imagePasteEnabled);
 
   function changeMode(next: { id: string }) {

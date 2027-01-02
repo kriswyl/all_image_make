@@ -1,3 +1,4 @@
+import { useWorkspaceActive } from "../WorkspaceSurface";
 import { imageOptions } from "../../shared/creative-options";
 import { BananaOptionsFields } from "../ui/BananaOptionsFields";
 import { geminiSizes, GEMINI_IMAGE_RATIOS, bananaOptionsError } from "../../shared/gemini-image";
@@ -30,6 +31,7 @@ import { SelectMenu, type SelectOption } from "../ui/SelectMenu";
 import { LoadingIndicator } from "../ui/LoadingIndicator";
 import { SeedreamOptionsFields } from "../ui/SeedreamOptionsFields";
 import { ParameterFields } from "../ui/ParameterPanel";
+import { NumericDraftInput } from "../ui/NumericDraftInput";
 import { imageReferenceCountError } from "../../shared/image-reference-limits";
 import { isSeedream55, SEEDREAM_ADAPTER, SEEDREAM_DEFAULT_SIZE, SEEDREAM_DEFAULT_WATERMARK, SEEDREAM_RATIOS, SEEDREAM_SIZES, SEEDREAM_SIZE_HINT, seedreamOptionsError, seedreamSize, type SeedreamOptions } from "../../shared/seedream";
 import { IMAGE_COMPLEXITIES, type ImageComplexity } from "../../shared/gpt-image-parameters";
@@ -200,7 +202,7 @@ export function GenerateView(props: {
     if (submitting || readingImage) return;
     references.dropFiles(files);
   }, [submitting, readingImage, references]);
-  const imagePasteEnabled = !submitting && !readingImage && !maskEditorOpen;
+  const imagePasteEnabled = useWorkspaceActive() && !submitting && !readingImage && !maskEditorOpen;
   useImagePaste(pasteImages, imagePasteEnabled);
 
   const quickSummary = isSeedream
@@ -393,8 +395,7 @@ export function GenerateView(props: {
                       <label><span>清晰度</span>
                         <SelectMenu value={seedreamQuality} options={seedreamSizeOptions} onChange={setSeedreamQuality} ariaLabel="清晰度" className="param-select" />
                       </label>
-                      <label><span>数量</span><input type="number" min={1} max={8} step={1} value={count}
-                        onChange={event => setCount(Math.max(1, Math.min(8, Math.floor(Number(event.target.value)))))} /></label>
+                      <label><span>数量</span><NumericDraftInput min={1} max={8} value={count} onChange={value => { if (value !== undefined) setCount(value); }} /></label>
                     </> : null}
                     {isOpenAi ? <>
                       <label><span>尺寸</span>
@@ -410,7 +411,7 @@ export function GenerateView(props: {
                       <label><span>格式</span>
                         <SelectMenu value={outputFormat} options={outputFormatOptions} onChange={(value) => setOutputFormat(value as typeof outputFormat)} ariaLabel="格式" className="param-select" />
                       </label>
-                      <label><span>数量</span><input type="number" min={1} max={8} value={count} onChange={(event) => setCount(Math.max(1, Math.min(8, Number(event.target.value))))} /></label>
+                      <label><span>数量</span><NumericDraftInput min={1} max={8} value={count} onChange={value => { if (value !== undefined) setCount(value); }} /></label>
                     </> : null}
                     {showAspectRatio ? (
                       <label><span>宽高比</span>
@@ -421,7 +422,7 @@ export function GenerateView(props: {
                       <label><span>输出尺寸</span>
                         <SelectMenu value={imageSize} options={["auto", ...geminiSizes(banana, bananaOptions)].map(value => ({ value, label: value === "auto" ? "自动" : value }))} onChange={setImageSize} ariaLabel="输出尺寸" className="param-select" />
                       </label>
-                      <label><span>候选数量</span><input type="number" min={1} max={8} value={count} onChange={(event) => setCount(Math.max(1, Math.min(8, Number(event.target.value))))} /></label>
+                      <label><span>候选数量</span><NumericDraftInput min={1} max={8} value={count} onChange={value => { if (value !== undefined) setCount(value); }} /></label>
                     </>) : null}
                     {isMidjourney ? (
                       <>
@@ -472,12 +473,12 @@ export function GenerateView(props: {
                           }]} /></div>
                           {outputFormat === "gif" ? <>
                             <label><span>帧数</span>
-                              <input type="number" min={MIN_FRAME_COUNT} max={MAX_FRAME_COUNT} step={1} value={frameCount}
-                                onChange={(event) => setFrameCount(Math.max(MIN_FRAME_COUNT, Math.min(MAX_FRAME_COUNT, Number(event.target.value) || DEFAULT_FRAME_COUNT)))} />
+                              <NumericDraftInput min={MIN_FRAME_COUNT} max={MAX_FRAME_COUNT} step={1} value={frameCount}
+                                onChange={(v) => { if (v !== undefined) setFrameCount(v); }} />
                             </label>
                             <label><span>每帧时长 <small>ms</small></span>
-                              <input type="number" min={MIN_FRAME_DURATION_MS} max={MAX_FRAME_DURATION_MS} step={10} value={frameDurationMs}
-                                onChange={(event) => setFrameDurationMs(Math.max(MIN_FRAME_DURATION_MS, Math.min(MAX_FRAME_DURATION_MS, Number(event.target.value) || DEFAULT_FRAME_DURATION_MS)))} />
+                              <NumericDraftInput min={MIN_FRAME_DURATION_MS} max={MAX_FRAME_DURATION_MS} step={10} value={frameDurationMs}
+                                onChange={(v) => { if (v !== undefined) setFrameDurationMs(v); }} />
                             </label>
                             <div className="wide-field" aria-label="GIF 尺寸提示">
                               <small>{gifBudgetMessage(requestedSizeForDisplay(size, customWidth, customHeight), frameCount)
@@ -513,8 +514,8 @@ export function GenerateView(props: {
                       </> : null}
                       <div className="parameter-subtitle">生成超时</div>
                       <div className="parameter-panel"><ParameterFields fields={[
-                        { kind: "number", label: "等待时长（秒）", value: timeoutSeconds, min: 10, max: 1800, step: 10,
-                          onChange: value => setTimeoutSeconds(Math.max(10, Math.min(1800, value || DEFAULT_IMAGE_REQUEST_TIMEOUT_MS / 1000))) },
+                        { kind: "number", label: "等待时长（秒）", value: timeoutSeconds, min: 10, max: 1800, step: 10, allowEmpty: true,
+                          onChange: value => setTimeoutSeconds(value ?? DEFAULT_IMAGE_REQUEST_TIMEOUT_MS / 1000) },
                         { kind: "select", label: "快速选择等待时长", value: [60, 180, 300, 600, 900].includes(timeoutSeconds) ? String(timeoutSeconds) : "custom",
                           options: timeoutQuickOptions, onChange: value => { if (value !== "custom") setTimeoutSeconds(Number(value)); } },
                       ]} /></div>

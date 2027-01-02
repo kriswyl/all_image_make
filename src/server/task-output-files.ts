@@ -1,5 +1,7 @@
+import { loadSharp } from "./image-derivatives.js";
+import { archiveAttempt, type PendingOutput } from "./output-recovery.js";
+import { isImageAdapter } from "../shared/kinds.js";
 import { seedreamLayerImages } from "./seedream-result.js";
-import { supportsBanana3 } from "../shared/gemini-image.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 import crypto from "node:crypto";
@@ -10,43 +12,104 @@ import { applyAuth, extractAudioCandidates, extractImageCandidates, type ImageCa
 import { AppError } from "./app-error.js";
 import { safeFetch, safeFileName } from "./security.js";
 import { audioExtensionForMime, extensionForMime, videoExtensionForMime, wavDurationSeconds } from "./task-media.js";
+import { createWriteStream } from "node:fs";
+import { pipeline } from "node:stream/promises";
 import { detectImageMime, writeThumbnail } from "./vision.js";
 
-const MAX_IMAGE_BYTES = 30 * 1024 * 1024;
-const MAX_BANANA3_8K_IMAGE_BYTES = 100 * 1024 * 1024;
+const MAX_IMAGE_BYTES = 100 * 1024 * 1024;
 const MAX_VIDEO_BYTES = 200 * 1024 * 1024;
 const MAX_AUDIO_BYTES = 100 * 1024 * 1024;
 
-export function imageOutputLimit(channel: Pick<DbChannel, "adapterType">, model: string, imageSize?: string) {
-  return supportsBanana3(channel.adapterType, model) && imageSize === "8K"
-    ? MAX_BANANA3_8K_IMAGE_BYTES : MAX_IMAGE_BYTES;
+export function imageOutputLimit(_channel: Pick<DbChannel, "adapterType">, _model: string, _imageSize?: string) {
+  return MAX_IMAGE_BYTES;
 }
 
 export class TaskOutputFiles {
   constructor(
-    private readonly db: Pick<AppDatabase, "assetsDir" | "thumbsDir" | "insertAsset">,
+    private readonly db: Pick<AppDatabase, "assetsDir" | "thumbsDir" | "insertAsset">
+      & Partial<Pick<AppDatabase, "getTaskRow" | "listAssets" | "insertDiagnostic" | "rememberOutput" | "forgetOutput">>,
     private readonly sessionKeys: Pick<KeyStore, "get">,
+    private readonly prewarm?: (id: string, file: string) => Promise<void>,
   ) {}
+
+  private attempt<T>(taskId: string, save: () => Promise<T>) {
+    return archiveAttempt(save, (failure, started) => {
+      const end = Date.now();
+      try {
+        this.db.insertDiagnostic?.({ taskId, request: null, response: null, durationMs: end - started, trace: {
+          phase: failure.code === "ASSET_SAVE_FAILED" ? "save_result" : "download_result", outcome: "failed",
+          startedAt: new Date(started).toISOString(), finishedAt: new Date(end).toISOString(),
+          error: { code: failure.code, message: failure.message },
+        } });
+      } catch { /* preserve the original error */ }
+    }, () => this.db.getTaskRow?.(taskId)?.status === "cancelled");
+  }
+
+  private counts(taskId: string, channel: DbChannel, returned: number, candidates: number, saved: number, duplicates: number, layers: boolean) {
+    if (!isImageAdapter(channel.adapterType)) return;
+    try {
+      const task = this.db.getTaskRow?.(taskId);
+      const requested = JSON.parse(task?.inputJson || "{}").count ?? 1;
+      const body = JSON.parse(task?.effectiveJson || "{}");
+      const sent = Number(body.n ?? body.generationConfig?.candidateCount ?? body.count ?? 1);
+      const notes: string[] = [];
+      if (layers) notes.push("按拆层结果逐层保存");
+      else if (channel.adapterType === "midjourney") notes.push("拼图按单个文件归档");
+      else {
+        if (sent !== requested) notes.push("渠道请求张数与设置不同");
+        if (returned < sent && candidates < sent) notes.push("上游返回不足");
+        if (returned > candidates) notes.push("部分条目来源重复或无可用图片");
+        if (candidates > returned) notes.push("单个条目中解析到多张图片");
+        if (duplicates) notes.push("已合并相同图片内容");
+        if (saved + duplicates < candidates) notes.push(saved >= 8 ? "达到单次归档上限" : "部分图片归档失败");
+        if (saved !== requested && !notes.length) notes.push("实际归档张数与设置不同");
+      }
+      if (!notes.length && saved === 1) return;
+      this.db.insertDiagnostic?.({ taskId, request: { 检查项: "图片数量", 任务设置张数: requested, 实际请求张数: sent },
+        response: { 上游条目数: returned, 解析候选数: candidates, 内容重复数: duplicates, 本次确认归档数: saved,
+          ...(notes.length ? { 提示: notes.join("，") + "。未自动重新生成。" } : {}) } });
+    } catch { /* diagnostics must not affect task status */ }
+  }
+
+  async restore(taskId: string, outputs: PendingOutput[], channel: DbChannel) {
+    const images = outputs.filter(item => item.image);
+    if (images.length) await this.saveImages(taskId, images.map(item => item.image!), channel, images[0]!.layers, undefined, images.length, images);
+    let failure: unknown;
+    for (const item of outputs) {
+      if (!item.result) continue;
+      try { await this.saveResults(taskId, [item.result], channel, item.index); }
+      catch (error) { failure = error; }
+    }
+    if (failure) throw failure;
+    if (outputs.some(item => !item.image && !item.result && !this.db.listAssets?.(taskId).some(asset =>
+      asset.fileName.startsWith(taskId + "-" + (item.index + 1) + ".") && asset.mimeType.startsWith("image/")))) {
+      throw new AppError("ASSET_SAVE_FAILED", "部分内联产物没有可重新下载的地址，请到渠道找回原文件", 409);
+    }
+  }
 
   async saveSynchronous(taskId: string, payload: unknown, channel: DbChannel, prompt: string, seedreamLayers = false, outputLimit?: { model: string; imageSize?: string }) {
     // 同步音频：Gemini TTS 把 WAV 以 base64 内联在 generateContent 响应里
     const audioCandidates = extractAudioCandidates(payload);
     if (audioCandidates.length) {
-      await this.saveAudios(taskId, audioCandidates.map((audio, index) => ({
+      await this.attempt(taskId, () => this.saveAudios(taskId, audioCandidates.map((audio, index) => ({
         ...audio,
         kind: "audio" as const,
         title: audio.title ?? speechTitle(prompt, index),
-      })), channel);
+      })), channel));
       return;
     }
 
     // Sync response: extract images immediately
     const images = seedreamLayers ? seedreamLayerImages(payload) : extractImageCandidates(payload);
+    const envelope = payload as { data?: unknown; candidates?: unknown; output?: unknown } | null;
+    const entries = [envelope?.data, envelope?.candidates, envelope?.output, payload].find(Array.isArray);
+    const returned = entries?.length ?? images.length;
     if (images.length) {
-      await this.saveImages(taskId, images, channel, seedreamLayers, outputLimit);
+      await this.saveImages(taskId, images, channel, seedreamLayers, outputLimit, returned);
       return;
     }
 
+    this.counts(taskId, channel, returned, 0, 0, 0, seedreamLayers);
     throw new AppError("RESPONSE_PARSE_FAILED", "响应中没有找到可保存的产物", 502);
   }
 
@@ -60,15 +123,34 @@ export class TaskOutputFiles {
     const videos = results.filter((item) => item.kind === "video");
     const audios = results.filter((item) => item.kind === "audio");
     const images = results.filter((item) => item.kind === "image");
-    if (videos.length) await this.saveVideos(taskId, videos, channel);
-    if (audios.length) await this.saveAudios(taskId, audios, channel, audioOffset);
+    for (const group of [videos, audios]) {
+      const items = group.slice(0, 8).map((result, i) => {
+        const index = audioOffset + i;
+        const slot = result.kind + ":" + (result.remoteClipId || index);
+        const item = { result, index, slot };
+        if (/^https?:/i.test(result.url)) this.db.rememberOutput?.(taskId, slot, item);
+        return item;
+      });
+      let failure: unknown;
+      for (const { result, index, slot } of items) {
+        const present = this.db.listAssets?.(taskId).some(asset => result.remoteClipId
+          ? asset.remoteClipId === result.remoteClipId
+          : asset.mimeType.startsWith(result.kind + "/") && asset.fileName.startsWith(taskId + "-" + (index + 1) + "."));
+        try {
+          if (!present) await this.attempt(taskId, () => result.kind === "video"
+            ? this.saveVideos(taskId, [result], channel, index) : this.saveAudios(taskId, [result], channel, index));
+          this.db.forgetOutput?.(taskId, slot);
+        } catch (error) { failure = error; }
+      }
+      if (failure) throw failure;
+    }
     if (images.length) await this.saveImages(taskId, images.map((item) => ({ url: item.url, mimeType: item.mimeType })), channel, false, outputLimit);
     if (!videos.length && !audios.length && !images.length) {
       throw new AppError("RESPONSE_PARSE_FAILED", "暂不支持保存这种产物", 502);
     }
   }
 
-  private async saveVideos(taskId: string, videos: AsyncResult[], channel: DbChannel) {
+  private async saveVideos(taskId: string, videos: AsyncResult[], channel: DbChannel, offset: number) {
     // 目录在写盘和入库之间必须保持一致，取一次而不是每次读 getter
     const baseDir = this.db.assetsDir;
     let saved = 0;
@@ -82,7 +164,7 @@ export class TaskOutputFiles {
       const extension = videoExtensionForMime(mimeType);
       const sha256 = crypto.createHash("sha256").update(bytes).digest("hex");
       const id = crypto.randomUUID();
-      const fileName = safeFileName(`${taskId}-${saved + 1}.${extension}`);
+      const fileName = safeFileName(`${taskId}-${offset + saved + 1}.${extension}`);
       const absolutePath = path.join(baseDir, fileName);
       await fs.writeFile(absolutePath, bytes);
       this.db.insertAsset({
@@ -164,61 +246,82 @@ export class TaskOutputFiles {
         return { bytes, contentType };
       }
       const headers = this.assetDownloadHeaders(url, channel, accept);
-      const response = await safeFetch(url, { method: "GET", headers }, { allowPrivateNetwork: channel.allowPrivateNetwork });
+      const response = await safeFetch(url, { method: "GET", headers, signal: AbortSignal.timeout(300_000) }, { allowPrivateNetwork: channel.allowPrivateNetwork, publicRedirectHeaders: { Accept: headers.Accept, "User-Agent": headers["User-Agent"] } });
       if (!response.ok) {
+        await response.body?.cancel().catch(() => undefined);
         throw new AppError(
           "ASSET_DOWNLOAD_FAILED",
-          `下载${label}失败：HTTP ${response.status}。地址：${url}`,
+          `下载${label}失败：HTTP ${response.status}`,
           502,
         );
       }
-      return {
-        bytes: Buffer.from(await response.arrayBuffer()),
-        contentType: response.headers.get("content-type") ?? "",
-      };
+      const contentType = response.headers.get("content-type") ?? "";
+      const maximum = label === "视频" ? MAX_VIDEO_BYTES : MAX_AUDIO_BYTES;
+      const chunks: Uint8Array[] = [];
+      for await (const chunk of assetChunks(response, maximum, label)) chunks.push(chunk);
+      const bytes = Buffer.concat(chunks);
+      if (!bytes.length || /^(text\/|application\/json)/i.test(contentType) || /^\s*(<html|<!doctype|\{)/i.test(bytes.toString("utf8", 0, 64))) {
+        throw new AppError("ASSET_DOWNLOAD_FAILED", label + "响应内容异常", 502);
+      }
+      return { bytes, contentType };
     } catch (error) {
       if (error instanceof AppError) throw error;
-      throw new AppError(
-        "ASSET_DOWNLOAD_FAILED",
-        `下载${label}失败：${error instanceof Error ? error.message : "未知错误"}。地址：${url}`,
-        502,
-      );
+      const failure = new AppError("ASSET_DOWNLOAD_FAILED", label + "下载失败", 502);
+      failure.cause = error instanceof Error ? error.cause ?? error : undefined;
+      throw failure;
     }
   }
 
 
-  private async saveImages(taskId: string, images: ImageCandidate[], channel: DbChannel, seedreamLayers = false, outputLimit?: { model: string; imageSize?: string }) {
+  private async saveImages(taskId: string, images: ImageCandidate[], channel: DbChannel, seedreamLayers = false, outputLimit?: { model: string; imageSize?: string }, returned = images.length, restoring?: PendingOutput[]) {
     const baseDir = this.db.assetsDir;
     const maxImageBytes = imageOutputLimit(channel, outputLimit?.model ?? "", outputLimit?.imageSize);
-    let saved = 0;
-    // 部分中转会把同一张图同时放在 base64 与 URL 等多个位置，按字节内容去重避免落盘重复图片
-    const seenHashes = new Set<string>();
-    for (const image of seedreamLayers ? images : images.slice(0, 8)) {
-      const resolved = await this.resolveImage(image, channel, maxImageBytes);
-      if (resolved.bytes.length > maxImageBytes) throw new AppError("ASSET_TOO_LARGE", `图片超过 ${Math.floor(maxImageBytes / 1024 / 1024)} MB 限制`, 502);
-      /*
-       * 以字节头为准。Gemini 的 inlineData 经常把 JPEG 标成 image/png，
-       * 之前按声明存成 .png 后，再把这张图当参考图发出去就会被
-       * 「参考图格式与文件内容不匹配」拦住——整批分镜全挂。
-       */
-      const mimeType = detectImageMime(resolved.bytes) ?? resolved.mimeType;
-      if (!mimeType.startsWith("image/")) throw new AppError("ASSET_INVALID", "响应内容不是图片", 502);
-      const sha256 = crypto.createHash("sha256").update(resolved.bytes).digest("hex");
-      if (!seedreamLayers && seenHashes.has(sha256)) continue;
-      seenHashes.add(sha256);
-      const extension = extensionForMime(mimeType);
-      const id = crypto.randomUUID();
-      const fileName = safeFileName(`${taskId}-${saved + 1}.${extension}`);
-      const absolutePath = path.join(baseDir, fileName);
-      await fs.writeFile(absolutePath, resolved.bytes);
-      // 缩略图在这里就生成好（§11.4）：Agent 续跑时马上要拿它喂大脑和画布徽章，
-      // 「用的时候再缩」会让每一轮都白等一次解码。失败不抛异常，静默留空
-      this.db.insertAsset({
-        id, taskId, fileName, mimeType, byteSize: resolved.bytes.length,
-        relativePath: fileName, baseDir, sha256,
-      });
-      saved += 1;
+    const existing = this.db.listAssets?.(taskId).filter(a => a.mimeType.startsWith("image/")) ?? [];
+    const seenHashes = new Set(existing.map(a => a.sha256));
+    let saved = existing.length;
+    let duplicates = 0;
+    let failure: unknown;
+    const items = restoring ?? images.map((image, index) => ({ image, index, slot: "image:" + index, layers: seedreamLayers }));
+    for (const item of items) {
+      // No second copy of Base64 in memory or SQLite. Keep a marker for an interrupted inline write.
+      this.db.rememberOutput?.(taskId, item.slot, item.image?.url && !item.image.base64
+        ? item : { slot: item.slot, index: item.index });
     }
+    for (const { image, index, slot } of items) {
+      if (!seedreamLayers && saved >= 8) break;
+      if (!image || this.db.getTaskRow?.(taskId)?.status === "cancelled") break;
+      if (existing.some(a => a.fileName.startsWith(taskId + "-" + (index + 1) + "."))) {
+        this.db.forgetOutput?.(taskId, slot);
+        continue;
+      }
+      try {
+        await this.attempt(taskId, async () => {
+          const id = crypto.randomUUID();
+          const temp = path.join(baseDir, "." + id + ".part");
+          try {
+            const { size, sha256, mimeType } = await this.resolveImage(image, channel, temp, maxImageBytes);
+            if (!seedreamLayers && seenHashes.has(sha256)) { duplicates++; return; }
+            const fileName = safeFileName(taskId + "-" + (index + 1) + "." + extensionForMime(mimeType));
+            const file = path.join(baseDir, fileName);
+            await fs.rename(temp, file);
+            this.db.insertAsset({ id, taskId, fileName, mimeType, byteSize: size, relativePath: fileName, baseDir, sha256 });
+            saved++;
+            seenHashes.add(sha256);
+            if (["image/png", "image/jpeg", "image/webp"].includes(mimeType)) {
+              void this.prewarm?.(id, file).catch(() => undefined);
+            }
+          } finally { await fs.rm(temp, { force: true }).catch(() => undefined); }
+        });
+        this.db.forgetOutput?.(taskId, slot);
+      } catch (error) { failure = error; }
+    }
+    if (restoring) {
+      try {
+        this.db.insertDiagnostic?.({ taskId, request: { 检查项: "图片恢复", 本次待恢复数: items.length },
+          response: { 本次新增数: saved - existing.length, 累计归档数: saved, 内容重复数: duplicates } });
+      } catch { /* diagnostics must not affect recovery */ }
+    } else this.counts(taskId, channel, returned, images.length, saved, duplicates, seedreamLayers);
+    if (failure && (seedreamLayers || saved < 8)) throw failure;
     if (!saved) throw new AppError("RESPONSE_PARSE_FAILED", "没有可保存的图片", 502);
   }
 
@@ -245,28 +348,61 @@ export class TaskOutputFiles {
     } catch {
       return headers;
     }
-    if (!host || host !== channelHost) return headers;
+    if (!host || host !== channelHost || new URL(url).protocol !== new URL(channel.baseUrl).protocol) return headers;
     const key = this.sessionKeys.get(channel.id) || (channel.secretEnv ? process.env[channel.secretEnv] : "");
     if (!key) return headers;
     applyAuth(url, headers, channel, key);
     return headers;
   }
 
-  private async resolveImage(image: ImageCandidate, channel: DbChannel, maxImageBytes = MAX_IMAGE_BYTES) {
-    if (image.base64) {
-      const clean = image.base64.replace(/^data:image\/[^;]+;base64,/, "").replace(/\s/g, "");
-      return { bytes: Buffer.from(clean, "base64"), mimeType: image.mimeType ?? "image/png" };
-    }
-    if (!image.url) throw new AppError("ASSET_INVALID", "图片响应缺少 URL 或 Base64", 502);
-    const headers = this.assetDownloadHeaders(image.url, channel, "image/*");
+  private async resolveImage(image: ImageCandidate, channel: DbChannel, source: string, maximum: number) {
+    let mime = image.mimeType ?? "image/png";
+    let chunks: AsyncIterable<Uint8Array>;
     try {
-      const response = await safeFetch(image.url, { method: "GET", headers }, { allowPrivateNetwork: channel.allowPrivateNetwork });
-      if (!response.ok) throw new AppError("ASSET_DOWNLOAD_FAILED", `图片下载失败：HTTP ${response.status}`, 502);
-      const contentLength = Number(response.headers.get("content-length") ?? 0);
-      if (contentLength > maxImageBytes) throw new AppError("ASSET_TOO_LARGE", `图片超过 ${Math.floor(maxImageBytes / 1024 / 1024)} MB 限制`, 502);
-      const mimeType = (response.headers.get("content-type") ?? "application/octet-stream").split(";")[0];
-      return { bytes: Buffer.from(await response.arrayBuffer()), mimeType };
+      if (image.base64) {
+        chunks = decodeImage(image.base64, maximum);
+      } else {
+        if (!image.url) throw new AppError("ASSET_INVALID", "图片响应缺少 URL 或 Base64", 502);
+        const headers = this.assetDownloadHeaders(image.url, channel, "image/*");
+        const response = await safeFetch(image.url, { method: "GET", headers, signal: AbortSignal.timeout(120_000) },
+          { allowPrivateNetwork: channel.allowPrivateNetwork, publicRedirectHeaders: { Accept: headers.Accept, "User-Agent": headers["User-Agent"] } });
+        mime = (response.headers.get("content-type") ?? "application/octet-stream").split(";")[0];
+        chunks = assetChunks(response, maximum, "图片");
+      }
+      const hash = crypto.createHash("sha256");
+      let size = 0;
+      await pipeline(async function* () {
+        for await (const chunk of chunks) {
+          size += chunk.length;
+          if (size > maximum) throw tooLarge("图片", maximum);
+          hash.update(chunk);
+          yield chunk;
+        }
+      }, createWriteStream(source, { flags: "wx" }));
+      if (!size) throw new AppError("ASSET_INVALID", "上游返回了空图片", 502);
+      const file = await fs.open(source, "r");
+      try {
+        const { buffer, bytesRead } = await file.read(Buffer.alloc(4096), 0, 4096, 0);
+        const detected = detectImageMime(buffer.subarray(0, bytesRead));
+        const mimeType = detected ?? mime;
+        const invalid = () => new AppError("ASSET_INVALID", "图片格式异常或文件不完整，请重新下载原产物", 502);
+        if (detected === "image/png" || detected === "image/jpeg") {
+          const trailer = Buffer.from(detected === "image/png" ? "0000000049454e44ae426082" : "ffd9", "hex");
+          const tail = Buffer.alloc(Math.min(size, 65536));
+          await file.read(tail, 0, tail.length, size - tail.length);
+          if (!tail.includes(trailer)) throw invalid();
+        }
+        if (detected === "image/webp" && buffer.readUInt32LE(4) + 8 > size) throw invalid();
+        const sharp = await loadSharp();
+        if (sharp && detected !== "image/svg+xml") {
+          const info = await sharp(source, { limitInputPixels: false }).metadata().catch(() => null);
+          if (!info?.width || !info.height || !info.format || info.format === "pdf") throw invalid();
+        } else if (!detected) throw invalid();
+        if (/^\s*(<html|<!doctype|\{)/i.test(buffer.toString("utf8", 0, 64)) || !mimeType.startsWith("image/")) throw new AppError("ASSET_INVALID", "响应内容不是图片", 502);
+        return { size, sha256: hash.digest("hex"), mimeType };
+      } finally { await file.close(); }
     } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.syscall && ["open", "write", "read", "close"].includes((error as NodeJS.ErrnoException).syscall!)) throw error;
       if (error instanceof AppError) throw error;
       const timedOut = error instanceof Error && /^(TimeoutError|AbortError)$/.test(error.name);
       const failure = new AppError("ASSET_DOWNLOAD_FAILED", timedOut ? "图片下载超时" : "图片下载失败：无法读取产物地址或响应内容", 502);
@@ -274,6 +410,51 @@ export class TaskOutputFiles {
       throw failure;
     }
   }
+}
+
+// 对齐四字符编码组，避免创建完整的清洗字符串和解码 Buffer。
+async function* decodeImage(input: string, maximum: number) {
+  const start = /^data:image\/[^;]+;base64,/i.exec(input)?.[0].length ?? 0;
+  const step = 256 * 1024;
+  let carry = "";
+  if (input.length - start > Math.ceil(maximum / 3) * 4 && !/\s/.test(input)) throw tooLarge("图片", maximum);
+  for (let offset = start; offset < input.length; offset += step) {
+    const text = carry + input.slice(offset, offset + step).replace(/\s/g, "");
+    const end = offset + step >= input.length ? text.length : text.length - text.length % 4;
+    carry = text.slice(end);
+    if (!end) continue;
+    const chunk = text.slice(0, end);
+    if (end % 4 === 1 || /[^A-Za-z0-9+/_=-]/.test(chunk) || (chunk.includes("=") &&
+      (offset + step < input.length || end % 4 !== 0 || !/^[^=]+={1,2}$/.test(chunk)))) {
+      throw new AppError("ASSET_INVALID", "图片 Base64 编码不完整", 502);
+    }
+    const bytes = Buffer.from(chunk, "base64");
+    yield bytes;
+  }
+}
+
+function tooLarge(label: string, maximum: number) {
+  return new AppError("ASSET_TOO_LARGE", `${label}超过 ${maximum / 1024 / 1024} MB 限制`, 502);
+}
+
+async function* assetChunks(response: Response, maximum: number, label: string) {
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new AppError("ASSET_DOWNLOAD_FAILED", "下载" + label + "失败：HTTP " + response.status, 502);
+  }
+  const reader = response.body?.getReader();
+  if (!reader) throw new AppError("ASSET_DOWNLOAD_FAILED", `下载${label}失败：没有响应内容`, 502);
+  try {
+    if (Number(response.headers.get("content-length") ?? 0) > maximum) throw tooLarge(label, maximum);
+    let size = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return;
+      size += value.length;
+      if (size > maximum) throw tooLarge(label, maximum);
+      yield value;
+    }
+  } finally { await reader.cancel().catch(() => undefined); }
 }
 
 /** TTS 没有歌名，用正文第一行的前几十个字当标题，历史里才分得清 */

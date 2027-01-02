@@ -4,6 +4,16 @@ import { now, type DbRow } from "./db-row.js";
 
 import type { TimedLyrics } from "../shared/lyrics-timing.js";
 
+// Recovery may finish earlier slots last. Leave mixed video/tail and legacy names in creation order.
+function inOutputOrder(rows: AssetRow[]) {
+  if (rows.length < 2) return rows;
+  const prefix = rows[0]!.taskId + "-";
+  const kind = rows[0]!.mimeType.split("/")[0] + "/";
+  if (!rows.every(row => row.mimeType.startsWith(kind) && row.fileName.startsWith(prefix)
+    && /^\d+\.[a-z0-9]+$/i.test(row.fileName.slice(prefix.length)))) return rows;
+  return rows.sort((a, b) => parseInt(a.fileName.slice(prefix.length), 10) - parseInt(b.fileName.slice(prefix.length), 10));
+}
+
 function readTimedLyrics(raw: unknown): TimedLyrics | null {
   if (typeof raw !== "string" || !raw) return null;
   try {
@@ -105,12 +115,13 @@ export class AssetRepository {
         else result.set(asset.taskId, [asset]);
       }
     }
+    for (const rows of result.values()) inOutputOrder(rows);
     return result;
   }
 
   listAssets(taskId: string): AssetRow[] {
     const rows = this.db.prepare("SELECT * FROM assets WHERE task_id = ? ORDER BY created_at ASC").all(taskId) as DbRow[];
-    return rows.map((row) => this.assetFromRow(row));
+    return inOutputOrder(rows.map((row) => this.assetFromRow(row)));
   }
 
   /** 按主键取单个产物：媒体请求（每个缩略图一次）用它，别走 listTaskRows */

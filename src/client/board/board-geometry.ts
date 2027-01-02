@@ -33,12 +33,16 @@ export function boardFitViewport(bounds: BoardRect | null, size: { width: number
     y: (size.height - bounds.height * fitted) / 2 - bounds.y * fitted };
 }
 
-export function edgePath(source: BoardRect, target: BoardRect): string {
+export function edgePath(source: BoardRect, target: BoardRect, area?: BoardRect): string {
   const sx = source.x + source.width;
   const sy = source.y + source.height / 2;
   const tx = target.x;
   const ty = target.y + target.height / 2;
   const bend = Math.max(30, Math.abs(tx - sx) * 0.42);
+  // A cubic Bézier stays inside its control hull. Reverse links can bend
+  // beyond either endpoint. Include half the 18px hit stroke on each side.
+  if (area && (Math.max(sx + bend, tx) + 9 < area.x || Math.min(sx, tx - bend) - 9 > area.x + area.width
+    || Math.max(sy, ty) + 9 < area.y || Math.min(sy, ty) - 9 > area.y + area.height)) return "";
   return `M ${sx} ${sy} C ${sx + bend} ${sy}, ${tx - bend} ${ty}, ${tx} ${ty}`;
 }
 

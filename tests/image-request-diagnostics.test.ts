@@ -83,7 +83,7 @@ it.each([
     } });
     if (httpStatus !== null) expect(failure.trace).toMatchObject({ upstreamRequestId: "image-request-123", responseAt: expect.any(String) });
     if (phase === "parse_result") {
-      expect(diagnostics[1]).toMatchObject({ httpStatus: 200, trace: { outcome: "succeeded", upstreamRequestId: "image-request-123" } });
+      expect(diagnostics.find(d => d.trace?.phase === "upstream")).toMatchObject({ httpStatus: 200, trace: { outcome: "succeeded", upstreamRequestId: "image-request-123" } });
     } else {
       expect(diagnostics).toHaveLength(1);
       expect(failure.trace?.timeoutMs).toBe(10_000);

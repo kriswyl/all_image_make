@@ -927,7 +927,8 @@ function looksLikeBase64(value: string) {
 }
 
 function addCandidate(target: ImageCandidate[], seen: Set<string>, candidate: ImageCandidate) {
-  const identity = candidate.url ?? candidate.base64?.slice(0, 80);
+  // 同尺寸 PNG 常有相同文件头。Set 比较完整字符串，归档时再按解码后的字节去重。
+  const identity = candidate.url ?? candidate.base64;
   if (!identity || seen.has(identity)) return;
   seen.add(identity);
   target.push(candidate);
@@ -947,8 +948,9 @@ export function extractImageCandidates(payload: unknown): ImageCandidate[] {
       } else if (looksLikeBase64(value) && /b64|base64|data|image/i.test(parentKey)) {
         addCandidate(candidates, seen, { base64: value, mimeType });
       }
-      const markdown = value.match(/!\[[^\]]*\]\((https?:\/\/[^)]+)\)/i);
-      if (markdown) addCandidate(candidates, seen, { url: markdown[1] });
+      for (const match of value.matchAll(/!\[[^\]]*\]\((https?:\/\/[^)]+)\)/gi)) {
+        addCandidate(candidates, seen, { url: match[1] });
+      }
       return;
     }
     if (Array.isArray(value)) {
@@ -959,11 +961,12 @@ export function extractImageCandidates(payload: unknown): ImageCandidate[] {
     const record = value as Record<string, unknown>;
     const nextMime = typeof record.mimeType === "string" ? record.mimeType : typeof record.mime_type === "string" ? record.mime_type : mimeType;
     if (typeof record.b64_json === "string") addCandidate(candidates, seen, { base64: record.b64_json, mimeType: nextMime });
-    if (typeof record.url === "string" && (/image|output|result|data/i.test(parentKey) || Object.keys(record).length <= 4)) {
+    if (typeof record.url === "string" && !/^data:image\//i.test(record.url) && (/image|output|result|data/i.test(parentKey) || Object.keys(record).length <= 4)) {
       addCandidate(candidates, seen, { url: record.url });
     }
     if (record.image_url && typeof record.image_url === "object" && typeof (record.image_url as Record<string, unknown>).url === "string") {
-      addCandidate(candidates, seen, { url: String((record.image_url as Record<string, unknown>).url) });
+      const url = String((record.image_url as Record<string, unknown>).url);
+      if (!/^data:image\//i.test(url)) addCandidate(candidates, seen, { url });
     }
     for (const [key, item] of Object.entries(record)) walk(item, key, depth + 1, nextMime);
   };

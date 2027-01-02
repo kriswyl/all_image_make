@@ -1,3 +1,4 @@
+import { useWorkspaceActive } from "../WorkspaceSurface";
 /**
  * 音乐试听工作区。
  *
@@ -56,7 +57,8 @@ export function MusicResultWorkspace({
   const playingTrack = player.track && tracks.some((item) => item.id === player.track!.id) ? player.track : null;
   const shown = playingTrack ?? tracks[0] ?? null;
   const coverUrl = shown?.thumbUrl ?? null;
-  const tone = useCoverTone(coverUrl ? api.assetUrl(coverUrl) : null);
+  const active = useWorkspaceActive();
+  const tone = useCoverTone(active && coverUrl ? api.assetUrl(coverUrl) : null);
   const recent = tasks.slice(0, 8);
 
   // 封面图缓存：给曲目列表用，避免每行都去算一遍
@@ -99,6 +101,7 @@ export function MusicResultWorkspace({
     : task.status === "succeeded" ? "本次没有可播放的歌曲"
     : statusLabels[task.status];
 
+  if (!active) return null;
   return (
     <section
       className="result-panel music-result-workbench"

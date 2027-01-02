@@ -1,3 +1,4 @@
+import { NumericDraftInput } from "../ui/NumericDraftInput";
 import { SelectField } from "../ui/SelectMenu";
 import { useRef } from "react";
 import { createPortal } from "react-dom";
@@ -128,16 +129,12 @@ export function VideoParamsPanel(props: VideoParamsPanelProps) {
           </div>
           {draft.duration !== -1 && caps.durations.fixed == null ? (
             <div className="vstudio-duration-input">
-              <input
-                type="number"
+              <NumericDraftInput
+                aria-label="视频时长秒数"
+                value={draft.duration}
                 min={caps.durations.min}
                 max={caps.durations.max}
-                value={draft.duration}
-                onChange={(event) => {
-                  const raw = Number(event.target.value);
-                  if (!Number.isFinite(raw)) return;
-                  onChange({ duration: Math.max(caps.durations.min, Math.min(caps.durations.max, raw)) });
-                }}
+                onChange={(duration) => { if (duration !== undefined) onChange({ duration }); }}
               />
               秒（{caps.durations.min}–{caps.durations.max}）
             </div>
@@ -231,12 +228,8 @@ export function VideoParamsPanel(props: VideoParamsPanelProps) {
         ) : null}
         <div className="vstudio-field">
           <label htmlFor="vstudio-timeout">生成超时（秒）</label>
-          <input id="vstudio-timeout" type="number" min={60} max={1800} step={30} value={draft.timeoutSeconds}
-            onChange={(event) => {
-              const raw = Number(event.target.value);
-              if (!Number.isFinite(raw)) return;
-              onChange({ timeoutSeconds: Math.max(60, Math.min(1800, raw)) });
-            }} />
+          <NumericDraftInput id="vstudio-timeout" min={60} max={1800} step={30} value={draft.timeoutSeconds}
+            onChange={value => { if (value !== undefined) onChange({ timeoutSeconds: value }); }} />
         </div>
         <div className="vstudio-field">
           <label htmlFor="vstudio-raw">高级 JSON（原样并入请求体）</label>

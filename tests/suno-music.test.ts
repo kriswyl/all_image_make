@@ -39,7 +39,7 @@ const tracks = [
   },
 ];
 
-async function startMock(options: { failSecond?: boolean; omitIds?: boolean } = {}) {
+async function startMock(options: { downloadFailure?: boolean; failSecond?: boolean; omitIds?: boolean } = {}) {
   let submitted: Record<string, unknown> | null = null;
   const polledIds: string[] = [];
   const downloaded: string[] = [];
@@ -97,6 +97,11 @@ async function startMock(options: { failSecond?: boolean; omitIds?: boolean } = 
     }
     if (req.method === "GET" && url.pathname.startsWith("/audio/")) {
       downloaded.push(url.pathname);
+      if (options.downloadFailure && url.pathname.endsWith("one.m4a") && downloaded.length === 1) {
+        res.writeHead(403);
+        res.end();
+        return;
+      }
       res.writeHead(200, { "Content-Type": "audio/x-m4a" });
       res.end(Buffer.from("fake-m4a-bytes"));
       return;
@@ -226,6 +231,7 @@ describe("Suno 音乐端到端", () => {
   });
 
   it.each([
+    { options: { downloadFailure: true }, status: "failed", assets: 1 },
     { options: { failSecond: true }, status: "succeeded", assets: 1 },
     { options: { omitIds: true }, status: "failed", assets: 0 },
   ])("保留已完成成品，并避免重复提交 %j", async ({ options, status, assets }) => {
@@ -244,7 +250,17 @@ describe("Suno 音乐端到端", () => {
     const task = await context.runner.waitFor(created.body.data.id, { timeoutMs: 3000 });
     expect(task.status).toBe(status);
     expect(task.assets).toHaveLength(assets);
-    if (options.omitIds) {
+    if (options.downloadFailure) {
+      expect(task).toMatchObject({ canRedownload: true, errorCode: "ASSET_PARTIAL" });
+      const original = task.assets[0]!;
+      context.runner.continuePolling(task.id);
+      const restored = await context.runner.waitFor(task.id, { timeoutMs: 3000 });
+      expect(restored.status).toBe("succeeded");
+      expect(restored.assets).toHaveLength(2);
+      expect(restored.assets[1]!.id).toBe(original.id);
+      expect(new Set(restored.assets.map(a => a.fileName)).size).toBe(2);
+      expect(mock.downloaded).toEqual(["/audio/one.m4a", "/audio/two.m4a", "/audio/one.m4a"]);
+    } else if (options.omitIds) {
       expect(task.errorCode).toBe("SUBMISSION_UNKNOWN");
       await expect(context.runner.retry(task.id)).rejects.toMatchObject({ code: "SUBMISSION_UNKNOWN" });
     } else {

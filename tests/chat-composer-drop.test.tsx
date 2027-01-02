@@ -96,7 +96,7 @@ it("首页灵感只填入草稿，任务执行中回车发送到队列", () => {
   render(false);
   act(() => host.querySelector<HTMLButtonElement>(".creation-tiles button")!.click());
   const input = host.querySelector("textarea")!;
-  expect(input.value).toContain("沙丘");
+  expect(input.value).toContain("海崖");
   const prompt = input.value;
   render(true);
   act(() => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));

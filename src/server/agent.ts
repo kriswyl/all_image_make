@@ -9,7 +9,7 @@ import {
   type AgentStreamEvent, type AgentToolName, type ChatMessage, type ChatVideoFrames,
   type ConfirmPreview, type Conversation, type ConversationView,
 } from "../shared/agent-types.js";
-import { midjourneyUsableButtons } from "../shared/midjourney.js";
+import { midjourneyTaskButtons } from "../shared/midjourney.js";
 import { isImageAsset } from "../shared/types.js";
 import { BatchExecutor } from "./agent-batch.js";
 import { describeBrainFailure, isBrainDown, isBrainTimeout, isFatalBrainError } from "./agent-brain-errors.js";
@@ -27,7 +27,7 @@ import type { AppDatabase } from "./db.js";
 import type { KeyStore } from "./key-store.js";
 import { PresentationCoordinator } from "./presentation-coordinator.js";
 import type { PresentationAction } from "./presentation-revision.js";
-import { AppError, type TaskRunner } from "./tasks.js";
+import { AppError, isTerminalStatus, type TaskRunner } from "./tasks.js";
 import { VideoOverviewRequests } from "./video-overview-requests.js";
 import { archiveConversationAssets } from "./workspace-assets.js";
 
@@ -226,16 +226,36 @@ export class AgentService {
     };
   }
 
+  trackMidjourneyAction(conversationId: string, taskId: string, model: string, label: string) {
+    // A retried request may return the same child task. Keep its original card.
+    if (this.db.findConversationByTask(taskId)) return;
+    const summary = `Midjourney ${label} 已提交`;
+    const message = this.db.appendMessage({
+      conversationId, role: "tool", toolName: "generate_image", content: summary, taskId, status: "pending",
+      toolResult: { ok: true, async: true, summary, taskId, data: { model, manualMidjourney: true } },
+    });
+    this.broadcast(conversationId, { type: "message", message });
+    // A fast completion may have arrived before the message was attached.
+    const task = this.db.getTaskView(taskId);
+    if (task && isTerminalStatus(task.status)) {
+      handleTaskEvent(this.taskEventHost(), { kind: "finished", task });
+    }
+  }
+
   /** 老 MJ 结果没有把按钮写进消息；视图层从任务 meta 补，不改库 */
   private withMidjourneyButtons(message: ChatMessage): ChatMessage {
     const result = message.toolResult;
     const taskId = result?.taskId;
     const data = result?.data;
     if (!taskId || !data || typeof data.model !== "string" || !data.model.startsWith("mj_")) return message;
-    if (Array.isArray(data.midjourneyButtons)) return message;
     const task = this.db.getTaskView(taskId);
-    const buttons = midjourneyUsableButtons(task?.remoteMeta?.midjourney?.buttons ?? []);
-    if (!buttons.length) return message;
+    // 已删除的父任务无法再提交动作，不能从旧消息快照恢复按钮。
+    const buttons = task?.status === "succeeded"
+      ? midjourneyTaskButtons(task.model, task.remoteMeta?.midjourney?.buttons ?? []) : [];
+    if (!buttons.length) {
+      if (!Array.isArray(data.midjourneyButtons) || !(data.midjourneyButtons as unknown[]).length) return message;
+      return { ...message, toolResult: { ...result, data: { ...data, midjourneyButtons: [], midjourneyTaskId: taskId } } };
+    }
     return {
       ...message,
       toolResult: { ...result, data: { ...data, midjourneyButtons: buttons, midjourneyTaskId: taskId } },

@@ -1,3 +1,4 @@
+import { NumericDraftInput } from "./ui/NumericDraftInput";
 import { BRAND } from "../shared/brand.generated";
 import { LoadingIndicator } from "./ui/LoadingIndicator";
 import { useRef, useState } from "react";
@@ -245,8 +246,8 @@ export function SpeechGenerateView(props: {
                       onChange={setLanguage} ariaLabel="语种" className="param-select" minWidth={180} />
                   </label>
                   <label><span>等待时长（秒）</span>
-                    <input type="number" min={300} max={600} step={30} value={timeoutSeconds}
-                      onChange={(event) => setTimeoutSeconds(Number(event.target.value))} />
+                    <NumericDraftInput min={300} max={600} step={30} value={timeoutSeconds}
+                      onChange={(value) => { if (value !== undefined) setTimeoutSeconds(value); }} />
                   </label>
                 </div>
                 <div className="speech-style-presets" role="group" aria-label="更多风格">

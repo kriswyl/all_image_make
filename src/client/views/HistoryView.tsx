@@ -1,5 +1,7 @@
 import { LoadingIndicator } from "../ui/LoadingIndicator";
-import { useEffect, useRef, useState } from "react";
+import { useHistoryRows } from "./useHistoryRows";
+import { useLibraryGrid } from "./useLibraryGrid";
+import { useLayoutEffect, useCallback, useEffect, useRef, useState } from "react";
 import { Copy, Download, Ellipsis, Eraser, Eye, Film, FolderOpen, History, Image as ImageIcon, LayoutGrid, Music, RefreshCw, RotateCcw, Settings2, Trash2, Wand2, X } from "lucide-react";
 import { CrossModeBridgeDialog, type BridgeAssetItem } from "../board/CrossModeBridgeDialog";
 import { api } from "../api";
@@ -13,6 +15,21 @@ import { ImageActionMenu } from "../ui/ImageActionMenu";
 import { retryImageResult } from "./image-result-actions";
 import { useHistoryNavigation, type HistoryNavigation } from "./history-navigation";
 import { useWorkspaceActive } from "../WorkspaceSurface";
+
+function mergeProgress(items: Task[], updates: Map<string, Task>) {
+  if (!updates.size) return items;
+  let dirty = false;
+  const next = items.map(item => {
+    const update = updates.get(item.id);
+    // A video retry can legitimately return from submitting to validating.
+    if (!update || terminalStatuses.includes(item.status)) return item;
+    const progress = update.progress ?? item.progress;
+    if (item.status === update.status && (item.progress ?? -1) >= (progress ?? -1)) return item;
+    dirty = true;
+    return { ...item, status: update.status, progress };
+  });
+  return dirty ? next : items;
+}
 
 export function HistoryView({ channels, tasks, references, onRefresh, onDelete, onDeleteSelected, onClear, onOpenAssetSettings, onDiagnostics, onImageTask, onUseMusicSource, onToast, navigation, controlsInSidebar = false }: {
   channels: Channel[];
@@ -44,6 +61,12 @@ export function HistoryView({ channels, tasks, references, onRefresh, onDelete, 
   const [hasMore, setHasMore] = useState(false);
   const [libraryRevision, setLibraryRevision] = useState(0);
   const requestId = useRef(0);
+  const pageController = useRef<AbortController | null>(null);
+  const activeRef = useRef(active);
+  useLayoutEffect(() => {
+    activeRef.current = active;
+    return () => { activeRef.current = false; };
+  }, [active]);
   const libraryRef = useRef(library);
   libraryRef.current = library;
   const filterKeyRef = useRef("");
@@ -76,23 +99,66 @@ export function HistoryView({ channels, tasks, references, onRefresh, onDelete, 
     setVisibleCount(60);
     setSelected(new Set());
   }, [filter, mode]);
-  useEffect(() => {
-    if (!active || typeof EventSource === "undefined") return;
-    let timer: number | undefined;
-    const refresh = () => {
-      window.clearTimeout(timer);
-      timer = window.setTimeout(() => setLibraryRevision(value => value + 1), 250);
+  // Progress changes cannot affect server-side pagination. Keep library-only
+  // fields (notably historySource) and never regress a completed record.
+  const duringRead = useRef<Map<string, Task> | null>(null);
+  const updateProgress = useCallback((updates: Map<string, Task>) => {
+    if (duringRead.current) for (const [id, task] of updates) duringRead.current.set(id, task);
+    setLibrary(items => mergeProgress(items, updates));
+  }, []);
+  const previousTasks = useRef(tasks);
+  const refreshTimer = useRef<number | undefined>(undefined);
+  const busy = useRef(loading);
+  busy.current = loading;
+  const scheduleRefresh = useCallback(() => {
+    if (!activeRef.current || refreshTimer.current !== undefined) return;
+    const flush = () => {
+      // Let the current page (including loadMore) settle before revalidating it.
+      if (busy.current) {
+        refreshTimer.current = window.setTimeout(flush, 250);
+        return;
+      }
+      refreshTimer.current = undefined;
+      setLibraryRevision(value => value + 1);
     };
-    const close = api.openTaskStream({
-      onTask: task => { if (task.status === "queued" || terminalStatuses.includes(task.status)) refresh(); },
-      onOpen: refresh,
-      onError: () => undefined,
+    refreshTimer.current = window.setTimeout(flush, 250);
+  }, []);
+  useEffect(() => {
+    const previous = previousTasks.current;
+    previousTasks.current = tasks;
+    if (!active || previous === tasks) return;
+    const changed = tasks.filter((task, i) => task !== previous[i]);
+    if (!changed.length || tasks.length !== previous.length || tasks.some((task, i) => task.id !== previous[i]?.id)
+      || changed.some(task => terminalStatuses.includes(task.status))) {
+      scheduleRefresh();
+      return;
+    }
+    updateProgress(new Map(changed.map(task => [task.id, task])));
+  }, [active, tasks, scheduleRefresh, updateProgress]);
+  useEffect(() => {
+    if (!active) return;
+    let disconnected = false;
+    const close = typeof EventSource === "undefined" ? undefined : api.openTaskStream({
+      onTask: task => {
+        if (task.status === "queued" || terminalStatuses.includes(task.status)) scheduleRefresh();
+        else if (duringRead.current || libraryRef.current.some(item => item.id === task.id)) {
+          updateProgress(new Map([[task.id, task]]));
+        }
+      },
+      onOpen: () => { if (disconnected) scheduleRefresh(); disconnected = false; },
+      onError: () => { disconnected = true; },
     }, "library");
-    return () => { window.clearTimeout(timer); close(); };
-  }, [active]);
+    return () => {
+      window.clearTimeout(refreshTimer.current);
+      refreshTimer.current = undefined;
+      close?.();
+    };
+  }, [active, scheduleRefresh, updateProgress]);
   useEffect(() => {
     if (!active) return;
     const current = ++requestId.current;
+    const controller = new AbortController();
+    pageController.current = controller;
     const filterKey = JSON.stringify([query, filter, mode]);
     const changingFilter = filterKeyRef.current !== filterKey;
     filterKeyRef.current = filterKey;
@@ -100,34 +166,48 @@ export function HistoryView({ channels, tasks, references, onRefresh, onDelete, 
     setLoading(true);
     if (changingFilter) { setLibrary([]); setHasMore(false); }
     const timer = window.setTimeout(() => {
+      const updates = duringRead.current = new Map<string, Task>();
       void (async () => {
         const items: Task[] = [];
         let more = true;
         while (more && items.length < targetCount && current === requestId.current) {
-          const page = await api.libraryPage({ offset: items.length, query, kind: filter, mode, includeChat: true });
+          const page = await api.libraryPage({ offset: items.length, query, kind: filter, mode, includeChat: true }, controller.signal);
           items.push(...page.items);
           more = page.hasMore && page.items.length > 0;
         }
         return { items, hasMore: more };
       })().then((page) => {
-        if (current === requestId.current) { setLibrary(page.items); setHasMore(page.hasMore); setLoadError(""); }
+        if (current === requestId.current) { setLibrary(mergeProgress(page.items, updates)); setHasMore(page.hasMore); setLoadError(""); }
       }).catch((error) => { if (current === requestId.current) setLoadError(error instanceof Error ? error.message : "加载素材失败"); })
-        .finally(() => { if (current === requestId.current) setLoading(false); });
+        .finally(() => { if (current === requestId.current) { duringRead.current = null; setLoading(false); } });
     }, query ? 250 : 0);
-    return () => { window.clearTimeout(timer); requestId.current++; };
-  }, [active, tasks, query, filter, mode, libraryRevision]);
+    return () => {
+      window.clearTimeout(timer);
+      duringRead.current = null;
+      requestId.current++;
+      controller.abort();
+      pageController.current = null;
+    };
+  }, [active, query, filter, mode, libraryRevision]);
   async function loadMore() {
-    if (loading || !hasMore) return;
+    if (loading || !hasMore || !pageController.current) return;
     const current = requestId.current;
+    const updates = duringRead.current = new Map<string, Task>();
     setLoading(true);
     try {
-      const page = await api.libraryPage({ offset: library.length, query, kind: filter, mode, includeChat: true });
-      if (current === requestId.current) { setLibrary((items) => [...items, ...page.items]); setHasMore(page.hasMore); setVisibleCount((count) => count + 60); setLoadError(""); }
+      const page = await api.libraryPage({ offset: library.length, query, kind: filter, mode, includeChat: true }, pageController.current?.signal);
+      if (current === requestId.current) { setLibrary((items) => [...items, ...mergeProgress(page.items, updates)]); setHasMore(page.hasMore); setVisibleCount((count) => count + 60); setLoadError(""); }
     } catch (error) { if (current === requestId.current) setLoadError(error instanceof Error ? error.message : "加载素材失败"); }
-    finally { if (current === requestId.current) setLoading(false); }
+    finally { if (current === requestId.current) { duringRead.current = null; setLoading(false); } }
   }
-  const records = library.filter((task) => task.origin !== "upload");
-  const searchable = library.filter((task) => `${task.prompt} ${task.model} ${task.channelName} ${task.assets.map((asset) => `${asset.fileName} ${asset.title ?? ""}`).join(" ")}`.toLowerCase().includes(query.trim().toLowerCase()));
+  // Retain the page data, filters and selection, but release the hidden rows.
+  // New tasks can shift offset pagination between reads. Keep the raw count
+  // for the next request, but render and select each task only once.
+  const displayed = !active ? [] : mode === "records"
+    ? [...new Map(library.map(task => [task.id, task])).values()]
+    : library;
+  const records = displayed.filter((task) => task.origin !== "upload");
+  const searchable = displayed.filter((task) => `${task.prompt} ${task.model} ${task.channelName} ${task.assets.map((asset) => `${asset.fileName} ${asset.title ?? ""}`).join(" ")}`.toLowerCase().includes(query.trim().toLowerCase()));
   const imageTasks = searchable.filter((task) => taskKind(task, channels) === "image");
   const videoTasks = searchable.filter((task) => taskKind(task, channels) === "video");
   const audioTasks = searchable.filter((task) => taskKind(task, channels) === "audio");
@@ -157,7 +237,27 @@ export function HistoryView({ channels, tasks, references, onRefresh, onDelete, 
   // 半选状态只能通过 DOM 属性设置，React 没有对应的 prop
   useEffect(() => {
     if (selectAllRef.current) selectAllRef.current.indeterminate = selected.size > 0 && !allFilteredSelected;
-  }, [selected, allFilteredSelected]);
+  }, [active, selected, allFilteredSelected]);
+
+  const pageRef = useRef<HTMLDivElement>(null);
+  const scroll = useRef({ key: "", top: 0 });
+  useLayoutEffect(() => {
+    if (!active) return;
+    const surface = pageRef.current?.closest<HTMLElement>(".workspace-surface");
+    if (!surface) return;
+    const key = JSON.stringify([query, filter, mode]);
+    if (scroll.current.key !== key) scroll.current = { key, top: 0 };
+    surface.scrollTop = scroll.current.top;
+    const remember = () => {
+      if (!surface.hidden) scroll.current = { key, top: surface.scrollTop };
+    };
+    surface.addEventListener("scroll", remember);
+    return () => surface.removeEventListener("scroll", remember);
+  }, [active, filter, mode, query]);
+
+  const rows = useHistoryRows(visibleRecords, active && mode === "records", scroll);
+
+  const grid = useLibraryGrid(visibleAssets.length, active && mode === "assets");
 
   function toggleAll() {
     setSelected(allFilteredSelected ? new Set() : new Set(selectableRecords.map(task => task.id)));
@@ -222,8 +322,9 @@ export function HistoryView({ channels, tasks, references, onRefresh, onDelete, 
     }
   }
 
+  if (!active) return null;
   return (
-    <div className="page">
+    <div ref={pageRef} className="page">
       <div className="page-header">
         <div><h1>素材管理</h1><span className="page-kicker">ASSETS & HISTORY</span></div>
         <div className="header-actions">
@@ -265,8 +366,8 @@ export function HistoryView({ channels, tasks, references, onRefresh, onDelete, 
         <input value={query} onChange={(event) => { setQuery(event.target.value); setVisibleCount(60); setSelected(new Set()); }} placeholder="搜索提示词、文件名、模型或渠道" aria-label="搜索素材和记录" />
       </div>
       {loadError ? <p role="alert">素材加载失败：{loadError}</p> : null}
-      {mode === "assets" ? <div className="library-grid">
-        {visibleAssets.map(({ task, asset, index }) => (
+      {mode === "assets" ? <div className="library-grid" ref={grid.ref} style={grid.style}>
+        {visibleAssets.slice(grid.start, grid.end).map(({ task, asset, index }) => (
           <LibraryAssetCard key={asset.id} task={task} asset={asset} references={references}
             onPreview={() => { setPreviewIndex(index); setPreview(task); }}
             onDelete={() => void deleteAsset(task, asset)} onDiagnostics={onDiagnostics} onImageTask={onImageTask} onToast={onToast} />
@@ -279,7 +380,9 @@ export function HistoryView({ channels, tasks, references, onRefresh, onDelete, 
             <th className="history-select"><input ref={selectAllRef} type="checkbox" checked={allFilteredSelected} disabled={!selectableRecords.length} onChange={toggleAll} aria-label="全选已显示的记录" /></th>
             <th aria-label="预览" /><th>任务</th><th>渠道</th><th>模型</th><th>状态</th><th>时间</th><th aria-label="操作" />
           </tr></thead>
-          <tbody>{visibleRecords.map((task) => {
+          <tbody ref={rows.body}>{visibleRecords.map((task, index) => {
+            const height = rows.placeholder(index);
+            if (height) return <tr key={task.id} aria-hidden="true" style={{ height }}><td colSpan={8} style={{padding:0}} /></tr>;
             const kind = taskKind(task, channels);
             const first = task.assets[0];
             return (
@@ -297,7 +400,7 @@ export function HistoryView({ channels, tasks, references, onRefresh, onDelete, 
                 </td>
                 <td><button className="prompt-cell" title={task.assets.length ? "查看详情" : task.prompt} onClick={() => { if (task.assets.length) { setPreviewIndex(0); setPreview(task); } }}>{task.viaMcp ? "MCP · " : task.historySource === "chat" ? "聊天生成 · " : ""}{task.prompt}</button></td>
                 <td>{task.channelName}</td><td>{task.model}</td>
-                <td><StatusBadge status={task.status} /></td><td>{formatTime(task.createdAt)}</td>
+                <td>{task.canRedownload ? "归档待恢复" : <StatusBadge status={task.status} />}</td><td>{formatTime(task.createdAt)}</td>
                 <td><div className="table-actions">
                   <button className="icon-button" title="查看诊断" onClick={() => onDiagnostics(task)}><Eye size={16} /></button>
                   <button className="icon-button danger" title={task.historySource === "chat" ? "删除记录（对话里的这张图也会一起移除）" : "删除记录"} onClick={() => onDelete(task)}><Trash2 size={16} /></button>
@@ -375,8 +478,8 @@ function LibraryAssetCard({ task, asset, references, onPreview, onDelete, onDiag
         await copyImageToClipboard(() => api.assetAsFile(asset));
         onToast("success", "图片已复制到剪贴板");
       }, "复制图片失败") },
-      { label: continueQuery ? "续查" : "重绘", icon: RotateCcw, disabled: Boolean(action) || uploaded || fromChat || pending,
-        tooltip: uploaded ? "上传的图片可先用作参考图" : fromChat ? "回到原对话重绘" : pending ? "任务仍在生成中" : continueQuery ? "继续查询原任务" : "按原参数重新生成",
+      { label: task.canRedownload ? "重新下载" : continueQuery ? "续查" : "重绘", icon: RotateCcw, disabled: Boolean(action) || uploaded || fromChat || pending,
+        tooltip: uploaded ? "上传的图片可先用作参考图" : fromChat ? "回到原对话重绘" : pending ? "任务仍在生成中" : task.canRedownload ? "恢复原产物" : continueQuery ? "继续查询原任务" : "按原参数重新生成",
         onSelect: () => void run("retry", () => retryImageResult(task, onImageTask, onToast), "重试失败") },
       { label: "诊断", tooltip: uploaded ? "上传的图片没有生成诊断" : "查看请求诊断", icon: Eye, disabled: uploaded, onSelect: () => onDiagnostics(task) },
     ]}>{content}</ImageActionMenu>

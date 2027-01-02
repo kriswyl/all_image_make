@@ -16,7 +16,7 @@ export function rasterDimensions(bytes: Buffer) {
   }
 }
 
-async function loadSharp() {
+export async function loadSharp() {
   if (!sharpPromise) {
     sharpPromise = import("sharp").then(({ default: sharp }) => {
       sharp.concurrency(1);
@@ -40,14 +40,17 @@ export async function withImageWork<T>(work: () => Promise<T>): Promise<T | null
   finally { queued--; release(); }
 }
 
-export async function sharpJpegPreview(bytes: Buffer, edge: number, quality: number, preserveAlpha = false): Promise<Buffer | null> {
-  const dimensions = rasterDimensions(bytes);
-  if (!dimensions || dimensions.pixels > MAX_RASTER_PIXELS) return null;
+export async function sharpJpegPreview(bytes: Buffer | string, edge: number, quality: number, preserveAlpha = false): Promise<Buffer | null> {
+  if (typeof bytes !== "string") {
+    const dimensions = rasterDimensions(bytes);
+    if (!dimensions || dimensions.pixels > MAX_RASTER_PIXELS) return null;
+  }
   const sharp = await loadSharp();
   if (!sharp) return null;
   try {
-    const pipeline = sharp(bytes, { limitInputPixels: MAX_RASTER_PIXELS, failOn: "warning", animated: false })
-      .rotate()
+    const source = sharp(bytes, { limitInputPixels: MAX_RASTER_PIXELS, failOn: "warning", animated: false });
+    if (typeof bytes === "string" && !["jpeg", "webp", "png"].includes((await source.metadata()).format ?? "")) return null;
+    const pipeline = source.rotate()
       .resize({ width: edge, height: edge, fit: "inside" })
       .timeout({ seconds: 12 });
     return await (preserveAlpha ? pipeline.webp({ quality }) : pipeline.flatten({ background: "white" }).jpeg({ quality, progressive: true })).toBuffer();

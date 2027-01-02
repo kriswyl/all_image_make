@@ -25,6 +25,7 @@ import { SEEDREAM_ADAPTER, SEEDREAM_DEFAULT_SIZE, SEEDREAM_DEFAULT_WATERMARK, SE
 import { type ImageComplexity } from "../../shared/gpt-image-parameters";
 import { SeedreamOptionsFields } from "../ui/SeedreamOptionsFields";
 import { ParameterFields } from "../ui/ParameterPanel";
+import { NumericDraftInput } from "../ui/NumericDraftInput";
 import { unsupportedLabels } from "../../shared/channel-fields";
 import { IMAGE_OUTPUT_FORMATS, type ImageOutputFormat } from "../../shared/image-formats";
 import { imageReferenceCountError } from "../../shared/image-reference-limits";
@@ -45,15 +46,6 @@ import { boardMentionLabel, removeBoardMention } from "../../shared/board-mentio
 import { PromptEditor, type PromptEditorHandle } from "../video/PromptEditor";
 import { VideoMentionPanel, type MentionItem } from "../video/VideoMentionPanel";
 import type { PanelAnchorRect } from "../video/useAnchoredPanel";
-
-/** 「超时（秒）」输入：清空 = 用该类型的默认值，填了就把范围夹到 10–1800 秒 */
-function timeoutPatch(value: string): { timeoutSeconds?: number } {
-  const trimmed = value.trim();
-  if (!trimmed) return { timeoutSeconds: undefined };
-  const seconds = Math.round(Number(trimmed));
-  if (!Number.isFinite(seconds)) return { timeoutSeconds: undefined };
-  return { timeoutSeconds: Math.min(BOARD_TIMEOUT.maxSeconds, Math.max(BOARD_TIMEOUT.minSeconds, seconds)) };
-}
 
 const IMAGE_RATIOS = ["16:9", "9:16", "4:3", "3:4", "1:1", "21:9"] as const;
 const QUALITIES = [
@@ -715,20 +707,12 @@ export function BoardInspector({
                       <div className="board-inspector-grid">
                         <label className="board-field">
                           <span>时长（秒）</span>
-                          <input
-                            type="number"
-                            min={videoCapability?.durations.min ?? 1}
-                            max={videoCapability?.durations.max ?? 30}
+                          <NumericDraftInput aria-label="画布视频时长（秒）"
+                            min={videoCapability?.durations.min ?? 1} max={videoCapability?.durations.max ?? 30}
+                            allowEmpty
                             placeholder={videoDefaults.duration === -1 ? "智能时长" : undefined}
-                            value={node.durationSeconds ?? (videoDefaults.duration === -1 ? "" : videoDefaults.duration)}
-                            onChange={(event) => {
-                              const value = Number(event.target.value);
-                              onUpdateNode(node.id, {
-                                durationSeconds: event.target.value !== "" && Number.isFinite(value)
-                                  ? Math.min(videoCapability?.durations.max ?? 30, Math.max(videoCapability?.durations.min ?? 1, Math.round(value)))
-                                  : undefined,
-                              } as Partial<BoardNode>);
-                            }}
+                            value={(node.durationSeconds ?? videoDefaults.duration) === -1 ? undefined : node.durationSeconds ?? videoDefaults.duration}
+                            onChange={durationSeconds => onUpdateNode(node.id, { durationSeconds } as Partial<BoardNode>)}
                           />
                         </label>
                         <label className="board-field">
@@ -781,15 +765,8 @@ export function BoardInspector({
                         <div className="board-inspector-grid">
                           {!isMinimaxVideo ? <label className="board-field">
                             <span>随机种子（可选）</span>
-                            <input
-                              type="number"
-                              min={0}
-                              value={node.seed ?? ""}
-                              placeholder="不填随机"
-                              onChange={(event) => onUpdateNode(node.id, {
-                                seed: event.target.value === "" ? undefined : Math.max(0, Math.floor(Number(event.target.value))),
-                              } as Partial<BoardNode>)}
-                            />
+                            <NumericDraftInput min={0} allowEmpty value={node.seed} placeholder="不填随机"
+                              onChange={seed => onUpdateNode(node.id, { seed } as Partial<BoardNode>)} />
                           </label> : null}
                           <label className="board-field">
                             <span>画幅比例（可选）</span>
@@ -811,13 +788,14 @@ export function BoardInspector({
                           </label>
                           <label className="board-field">
                             <span>超时（秒）</span>
-                            <input
-                              type="number"
+                            <NumericDraftInput
+                              aria-label="画布视频超时（秒）"
                               min={BOARD_TIMEOUT.minSeconds}
                               max={BOARD_TIMEOUT.maxSeconds}
-                              value={node.timeoutSeconds ?? ""}
+                              allowEmpty
+                              value={node.timeoutSeconds}
                               placeholder={`默认 ${BOARD_TIMEOUT.defaults.video}`}
-                              onChange={(event) => onUpdateNode(node.id, timeoutPatch(event.target.value) as Partial<BoardNode>)}
+                              onChange={(timeout) => onUpdateNode(node.id, { timeoutSeconds: timeout } as Partial<BoardNode>)}
                             />
                           </label>
                         </div>
@@ -998,15 +976,8 @@ export function BoardInspector({
                           </label>}
                           <label className="board-field">
                             <span>随机种子（可选）</span>
-                            <input
-                              type="number"
-                              min={0}
-                              value={node.seed ?? ""}
-                              placeholder="不填随机"
-                              onChange={(event) => onUpdateNode(node.id, {
-                                seed: event.target.value === "" ? undefined : Math.max(0, Math.floor(Number(event.target.value))),
-                              } as Partial<BoardNode>)}
-                            />
+                            <NumericDraftInput min={0} allowEmpty value={node.seed} placeholder="不填随机"
+                              onChange={seed => onUpdateNode(node.id, { seed } as Partial<BoardNode>)} />
                           </label>
                           <label className="board-field">
                             <span>风格</span>
@@ -1066,17 +1037,19 @@ export function BoardInspector({
                           </> : null}
                           {isSeedream ? <div className="parameter-panel"><ParameterFields fields={[{
                             kind: "number", label: "超时（秒）", value: node.timeoutSeconds, min: BOARD_TIMEOUT.minSeconds, max: BOARD_TIMEOUT.maxSeconds,
+                            allowEmpty: true,
                             placeholder: `默认 ${BOARD_TIMEOUT.defaults.image}`,
-                            onChange: value => onUpdateNode(node.id, timeoutPatch(value === undefined ? "" : String(value))),
+                            onChange: value => onUpdateNode(node.id, { timeoutSeconds: value } as Partial<BoardNode>),
                           }]} /></div> : <label className="board-field">
                             <span>超时（秒）</span>
-                            <input
-                              type="number"
+                            <NumericDraftInput
+                              aria-label="画布图片超时（秒）"
                               min={BOARD_TIMEOUT.minSeconds}
                               max={BOARD_TIMEOUT.maxSeconds}
-                              value={node.timeoutSeconds ?? ""}
+                              allowEmpty
+                              value={node.timeoutSeconds}
                               placeholder={`默认 ${BOARD_TIMEOUT.defaults.image}`}
-                              onChange={(event) => onUpdateNode(node.id, timeoutPatch(event.target.value) as Partial<BoardNode>)}
+                              onChange={(timeout) => onUpdateNode(node.id, { timeoutSeconds: timeout } as Partial<BoardNode>)}
                             />
                           </label>}
                         </div>

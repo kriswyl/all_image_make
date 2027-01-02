@@ -54,6 +54,7 @@ export function joinEndpoint(baseUrl: string, endpoint: string) {
 export async function safeFetch(input: string, init: RequestInit, options: {
   allowPrivateNetwork?: boolean;
   maxRedirects?: number;
+  publicRedirectHeaders?: HeadersInit;
   timeoutMs?: number;
 } = {}) {
   const deadline = options.timeoutMs === undefined ? undefined : AbortSignal.timeout(options.timeoutMs);
@@ -66,7 +67,10 @@ export async function safeFetch(input: string, init: RequestInit, options: {
   for (let attempt = 0; attempt <= (options.maxRedirects ?? 3); attempt += 1) {
     await assertSafeUrl(current, options.allowPrivateNetwork);
     const request: RequestInit & { dispatcher?: Dispatcher1Wrapper } = {
-      ...init, redirect: "manual", signal: signal ?? AbortSignal.timeout(180000), ...(dispatcher ? { dispatcher } : {}),
+      ...init,
+      ...(options.publicRedirectHeaders && new URL(current).origin !== new URL(input).origin
+        ? { headers: options.publicRedirectHeaders } : {}),
+      redirect: "manual", signal: signal ?? AbortSignal.timeout(180000), ...(dispatcher ? { dispatcher } : {}),
     };
     const response = await fetch(current, request);
     if (![301, 302, 303, 307, 308].includes(response.status)) return response;

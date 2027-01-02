@@ -50,6 +50,19 @@ export type CreateTaskInput = {
 
 export type TaskPatch = Partial<Pick<TaskRow, "status" | "progress" | "remoteTaskId" | "remotePollAfter" | "remoteMeta" | "effectiveJson" | "attemptCount" | "errorCode" | "errorMessage" | "startedAt" | "finishedAt">>;
 
+export function archiveFailed(task: TaskRow, adapter = task.channelAdapterType) {
+  if (task.status !== "failed") return false;
+  if (task.remoteTaskId && task.errorCode === "VIDEO_FETCH_FAILED") return true;
+  if (["ASSET_DOWNLOAD_FAILED", "ASSET_SAVE_FAILED", "ASSET_PARTIAL", "ASSET_INVALID", "ASSET_TOO_LARGE"].includes(task.errorCode ?? "")) return true;
+  if (task.errorCode === "INTERNAL_ERROR" && /^(ENOSPC|EACCES|EPERM|EROFS):/.test(task.errorMessage ?? "")) return true;
+  return legacyVideoFetch(task, adapter);
+}
+
+export function legacyVideoFetch(task: TaskRow, adapter = task.channelAdapterType) {
+  return task.status === "failed" && Boolean(task.remoteTaskId) && isVideoAdapter(adapter ?? "")
+    && task.errorCode === "INTERNAL_ERROR" && task.errorMessage === "fetch failed";
+}
+
 export function canRecoverVideoSubmission(task: TaskRow, adapterType = task.channelAdapterType): boolean {
   return task.status === "failed" && !task.remoteTaskId && isVideoAdapter(adapterType ?? "") &&
     ["SUBMISSION_UNKNOWN", "REQUEST_TIMEOUT", "REQUEST_NETWORK_ERROR"].includes(task.errorCode ?? "");
@@ -314,6 +327,7 @@ export class TaskRepository {
       inputParameters,
       ...(parameterNotes.length ? { parameterNotes } : {}),
       attemptCount: task.attemptCount, errorCode: task.errorCode, errorMessage: task.errorMessage,
+      ...(archiveFailed(task) ? { canRedownload: true } : {}),
       ...(canRecoverVideoSubmission(task) ? { canRecoverVideo: true } : {}),
       ...(task.remoteTaskId ? { upstreamTaskId: task.remoteTaskId } : {}),
       ...(remoteMeta ? { remoteMeta } : {}),

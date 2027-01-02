@@ -190,7 +190,7 @@ export function StoryboardAssetGenerator({ sessionId, visible, kind, item, style
           {([ ["temperature", "温度", "0", "2", "0.1"], ["topP", "Top P", "0", "1", "0.01"], ["topK", "Top K", "1", "100", "1"], ["maxOutputTokens", "最大输出 Token", "1", "32768", "1"], ["seed", "随机种子", "0", "2147483647", "1"] ] as const).map(([field, text, min, max, step]) => <label key={field}>{text}<input type="number" min={min} max={max} step={step} placeholder="自动" value={params[field]} disabled={generating} onChange={(e) => updateParam(field, e.target.value)} /></label>)}
           <label>响应模态<SelectField ariaLabel="响应模态" value={params.responseModalities} disabled={generating} onChange={selected => updateParam("responseModalities", selected)}><option value="IMAGE">仅图片</option><option value="TEXT,IMAGE">文本与图片</option></SelectField></label>
         </> : null}
-        <div className="parameter-panel"><ParameterFields fields={[{ kind: "number", label: "超时时间（秒）", min: 10, max: 1800,
+        <div className="parameter-panel"><ParameterFields fields={[{ kind: "number", label: "超时时间（秒）", min: 10, max: 1800, allowEmpty: true,
           value: params.timeoutSeconds, disabled: generating, onChange: value => updateParam("timeoutSeconds", value === undefined ? "" : String(value)) }]} /></div>
         {!seedream ? <label className="wide">渠道额外参数（JSON）<textarea rows={3} value={params.raw} disabled={generating} spellCheck={false} onChange={(e) => updateParam("raw", e.target.value)} /><small>仅在需要传递渠道特有字段时填写。</small></label> : null}
       </div></details>

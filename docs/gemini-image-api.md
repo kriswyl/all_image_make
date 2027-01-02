@@ -193,7 +193,7 @@ curl -s -X POST "$BASE/v1beta/models/$MODEL:generateContent" \
 - Gemini 生图比例见 §3.2；界面共享 14 种比例档位。上游实际可用取决于具体型号和渠道。
 - 参考图：Nano Banana 3 / 3-c、Gemini 3.1 Flash Image / Flash Lite Image / 3 Pro Image / Nano Banana 2.1 为 **14 张**，其它模型 **8 张**；单张输入 ≤20 MiB。不支持蒙版。
 - Nano Banana 3 专属参数：透明背景、联网（顶层 `tools: [{"googleSearch":{}}]`）、图层拆分提示词和分层 SVG（`imageConfig.task: "SVG_LAYERING"`）。SVG 示例使用 1K / 2K；接口实测返回可包含独立 SVG 与 PNG 预览，也可能先有 `toolCall` / `toolResponse` parts。
-- 生成产物与参考输入分别限额：普通图片结果最多 **30 MiB**；Nano Banana 3 / 3-c 的 **8K** 结果最多 **100 MiB**。参考图片仍按单张 ≤20 MiB 校验。
+- 生成产物与参考输入分别限额：普通图片和 Nano Banana 3 / 3-c 的 **8K** 结果统一为每张最多 **100 MiB**。参考图片仍按单张 ≤20 MiB 校验。
 
 - 提示词上限 20000 字符，高级 JSON ≤64 KB。同步生成无可续查的上游任务 ID，重新提交可能再次计费。
 

@@ -5,8 +5,9 @@
  * P0 只建立 input 连线；result 连线留给 P1 的结果节点。
  */
 import {
-  useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState,
+  memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState,
 } from "react";
+import { createPortal } from "react-dom";
 import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, ReactNode } from "react";
 import {
   AudioLines, ChevronDown, ChevronUp, ClipboardPaste, Copy, Image as ImageIcon, LayoutGrid, Map as MapIcon,
@@ -41,8 +42,7 @@ interface PositionPatch {
 interface DragState {
   pointerId: number;
   ids: string[];
-  startX: number;
-  startY: number;
+  startWorld: { x: number; y: number };
   origins: Map<string, { x: number; y: number }>;
   moved: boolean;
   last: Map<string, { x: number; y: number }>;
@@ -51,8 +51,7 @@ interface DragState {
 interface ResizeState {
   pointerId: number;
   id: string;
-  startX: number;
-  startY: number;
+  startWorld: { x: number; y: number };
   origin: { x: number; y: number; width: number; height: number };
   last: { width: number; height: number };
   lockAspectRatio: boolean;
@@ -62,8 +61,8 @@ interface PanState {
   pointerId: number;
   startX: number;
   startY: number;
-  originX: number;
-  originY: number;
+  lastX: number;
+  lastY: number;
   moved: boolean;
   /** 单击空白（没有拖动）时清掉选中；空格 / 中键拖动不平移选择 */
   clearOnClick: boolean;
@@ -89,8 +88,7 @@ interface ConnectState {
 
 interface GroupDragState {
   pointerId: number;
-  startX: number;
-  startY: number;
+  startWorld: { x: number; y: number };
   origins: Map<string, { x: number; y: number }>;
   last: Map<string, { x: number; y: number }>;
   moved: boolean;
@@ -139,6 +137,31 @@ export function BoardCanvas({
     worldX: number;
     worldY: number;
   } | null>(null);
+  const contextMenuRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    const menu = contextMenuRef.current;
+    if (!contextMenu || !menu) return;
+    // 菜单和鼠标都使用视口坐标，避让边缘时保留原始落点。
+    const position = () => {
+      const { width, height } = menu.getBoundingClientRect();
+      menu.style.left = `${Math.max(8, Math.min(contextMenu.x, window.innerWidth - width - 8))}px`;
+      menu.style.top = `${Math.max(8, Math.min(contextMenu.y, window.innerHeight - height - 8))}px`;
+    };
+    const dismissOutside = (event: PointerEvent) => {
+      if (!menu.contains(event.target as Node)) setContextMenu(null);
+    };
+    position();
+    const observer = new ResizeObserver(position);
+    observer.observe(menu);
+    window.addEventListener("resize", position);
+    document.addEventListener("pointerdown", dismissOutside, true);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", position);
+      document.removeEventListener("pointerdown", dismissOutside, true);
+    };
+  }, [contextMenu]);
   /** 复制的是节点 id；粘贴时再深拷贝一次，连续粘贴会依次偏移 */
   const clipboardRef = useRef<string[]>([]);
   const [clipboardSize, setClipboardSize] = useState(0);
@@ -155,28 +178,49 @@ export function BoardCanvas({
   const view = board.view;
   const doc = view?.doc ?? null;
   const { viewport, setViewport } = board;
+  // A captured element can unmount on a board switch without receiving pointerup.
+  useLayoutEffect(() => {
+    setSelectedEdgeId(null);
+    setConnectMenu(null);
+    setEditingTextId(null);
+  }, [view?.id]);
+  useLayoutEffect(() => {
+    dragRef.current = groupDragRef.current = resizeRef.current = null;
+    panRef.current = marqueeRef.current = connectRef.current = null;
+    setContextMenu(null);
+    setLocalPositions(current => Object.keys(current).length ? {} : current);
+    setConnect(null);
+    setMarquee(null);
+    setNodeDragging(false);
+    setDragging(false);
+  }, [view?.id, workspaceActive]);
+
   const readImageDimensions = useCallback((assetId: string, width: number, height: number) => {
     if (width <= 0 || height <= 0) return;
     setImageDimensions((current) => current[assetId]?.width === width && current[assetId]?.height === height
       ? current : { ...current, [assetId]: { width, height } });
   }, []);
 
-  const baseNodes = useMemo<BoardNode[]>(() => {
-    if (!doc) return [];
-    return doc.nodes.map((node) => {
-      const patch = localPositions[node.id];
-      let positioned = patch ? { ...node, ...patch } as BoardNode : node;
-      // Compact cards saved with the previous default dimensions. Explicit sizes retain their bounds.
-      if (positioned.type === "config" && patch?.height === undefined
-        && positioned.width === BOARD_CONFIG_NODE_SIZE.width && positioned.height === 260) {
-        positioned = { ...positioned, height: BOARD_CONFIG_NODE_SIZE.height };
-      }
-      if (positioned.type !== "image" || !positioned.assetId) return positioned;
-      const dimensions = imageDimensions[positioned.assetId] ?? (positioned.naturalWidth && positioned.naturalHeight
-        ? { width: positioned.naturalWidth, height: positioned.naturalHeight } : null);
-      return dimensions ? { ...positioned, ...fitBoardImageSize(positioned, dimensions), naturalWidth: dimensions.width, naturalHeight: dimensions.height } : positioned;
+  const sizedNodes = useMemo(() => {
+    const byId = new Map<string, number>();
+    const nodes = (doc?.nodes ?? []).map((node, index) => {
+      byId.set(node.id, index);
+      return sizeNode(node, imageDimensions);
     });
-  }, [doc, imageDimensions, localPositions]);
+    return { nodes, byId };
+  }, [doc?.nodes, imageDimensions]);
+  const baseNodes = useMemo(() => {
+    if (!doc || !Object.keys(localPositions).length) return sizedNodes.nodes;
+    const next = sizedNodes.nodes.slice();
+    for (const [id, patch] of Object.entries(localPositions)) {
+      const index = sizedNodes.byId.get(id);
+      if (index === undefined) continue;
+      next[index] = patch.width === undefined && patch.height === undefined
+        ? { ...next[index], ...patch } as BoardNode
+        : sizeNode(doc.nodes[index], imageDimensions, patch);
+    }
+    return next;
+  }, [doc, imageDimensions, localPositions, sizedNodes]);
 
   const baseNodeMap = useMemo(() => new Map(baseNodes.map((node) => [node.id, node])), [baseNodes]);
   const groups = useMemo(() => (doc ? boardGroups(doc) : []), [doc]);
@@ -236,17 +280,21 @@ export function BoardCanvas({
     }
     return counts;
   }, [imageResults, edgeIndex]);
+  const renderArea = useMemo(() => {
+    if (!size.width || !size.height) return undefined;
+    const margin = 240;
+    // Include the strip a docked sidebar can uncover before the canvas measures again.
+    const rightMargin = Math.max(margin, SIDEBAR_MAX_WIDTH);
+    return { x: (-viewport.x - margin) / viewport.scale, y: (-viewport.y - margin) / viewport.scale,
+      width: (size.width + margin + rightMargin) / viewport.scale, height: (size.height + margin * 2) / viewport.scale };
+  }, [viewport, size]);
   const renderedNodes = useMemo(() => {
     const renderable = nodes.filter((node) => {
       const batch = imageResults.results.get(imageResults.owners.get(node.id) ?? "");
       return batch ? !hiddenByGroup.has(batch.owner.id) && !hiddenByGroup.has(node.id) : !collapsedNodeIds.has(node.id);
     });
     if (!size.width || !size.height) return renderable;
-    const margin = 240;
-    // Include the strip a docked sidebar can uncover before the canvas measures again.
-    const rightMargin = Math.max(margin, SIDEBAR_MAX_WIDTH);
-    const area = { x: (-viewport.x - margin) / viewport.scale, y: (-viewport.y - margin) / viewport.scale,
-      width: (size.width + margin + rightMargin) / viewport.scale, height: (size.height + margin * 2) / viewport.scale };
+    const area = renderArea!;
     return renderable.filter((node) => {
       const batch = imageResults.results.get(imageResults.owners.get(node.id) ?? "");
       return rectsIntersect(batch?.bounds ?? node, area)
@@ -358,7 +406,7 @@ export function BoardCanvas({
     board.setImageResultsExpanded(group.owner.id, true, placement);
     const primary = group.ids.indexOf(group.primaryId);
     return new Map(group.ids.map((id, index) => [id, placement.slots[index === primary ? 0 : index === 0 ? primary : index]]));
-  }, [board, nodes, groups, collapsedNodeIds, hiddenByGroup, imageResults.results]);
+  }, [board, nodes, groups, collapsedNodeIds, hiddenByGroup, imageResults.results, selectedIds]);
 
   const locate = useCallback((nodeId: string) => {
     const source = nodeMap.get(nodeId);
@@ -432,6 +480,7 @@ export function BoardCanvas({
     return () => cancelAnimationFrame(frame);
   }, [fit, size, view]);
 
+  // Convert each sample with its own viewport. Zoom can change mid-drag.
   const toWorld = useCallback((clientX: number, clientY: number) => {
     const rect = containerRef.current?.getBoundingClientRect();
     if (!rect) return { x: 0, y: 0 };
@@ -677,6 +726,12 @@ export function BoardCanvas({
     if (!(event.target as HTMLElement).closest(".board-context-menu")) setConnectMenu(null);
     if (event.button === 2) return;
     const target = event.target as HTMLElement;
+    const edge = target.closest<SVGGElement>("[data-board-edge-id]");
+    if (edge && event.button === 0 && !spacePressedRef.current) {
+      setSelectedEdgeId(edge.dataset.boardEdgeId ?? null);
+      board.setSelection([]);
+      return;
+    }
     const overNode = Boolean(target.closest("[data-board-node], [data-board-group]"));
     const modifier = event.shiftKey || event.metaKey || event.ctrlKey;
     // 默认拖动空白 = 平移；按住 Shift / Ctrl / Cmd 才框选。空格和中键仍然随时可平移。
@@ -687,8 +742,8 @@ export function BoardCanvas({
         pointerId: event.pointerId,
         startX: event.clientX,
         startY: event.clientY,
-        originX: viewport.x,
-        originY: viewport.y,
+        lastX: event.clientX,
+        lastY: event.clientY,
         moved: false,
         clearOnClick: event.button === 0 && !spacePressedRef.current && !overNode && !modifier,
       };
@@ -723,7 +778,7 @@ export function BoardCanvas({
     panFrame.current = null;
     const point = pendingPan.current;
     pendingPan.current = null;
-    if (point) setViewport(current => ({ ...current, ...point }));
+    if (point) setViewport(current => ({ ...current, x: current.x + point.x, y: current.y + point.y }));
   };
   useLayoutEffect(() => () => {
     if (panFrame.current !== null) cancelAnimationFrame(panFrame.current);
@@ -735,10 +790,12 @@ export function BoardCanvas({
   const moveCanvasPointer = (event: ReactPointerEvent<HTMLDivElement>) => {
     const pan = panRef.current;
     if (pan && pan.pointerId === event.pointerId) {
-      const dx = event.clientX - pan.startX;
-      const dy = event.clientY - pan.startY;
-      if (!pan.moved && Math.abs(dx) + Math.abs(dy) >= 3) pan.moved = true;
-      pendingPan.current = { x: pan.originX + dx, y: pan.originY + dy };
+      const dx = event.clientX - pan.lastX;
+      const dy = event.clientY - pan.lastY;
+      pan.lastX = event.clientX;
+      pan.lastY = event.clientY;
+      if (Math.abs(event.clientX - pan.startX) + Math.abs(event.clientY - pan.startY) >= 3) pan.moved = true;
+      pendingPan.current = { x: (pendingPan.current?.x ?? 0) + dx, y: (pendingPan.current?.y ?? 0) + dy };
       panFrame.current ??= requestAnimationFrame(flushPan);
       return;
     }
@@ -808,8 +865,7 @@ export function BoardCanvas({
     dragRef.current = {
       pointerId: event.pointerId,
       ids,
-      startX: event.clientX,
-      startY: event.clientY,
+      startWorld: toWorld(event.clientX, event.clientY),
       origins,
       moved: false,
       last: new Map(origins),
@@ -821,8 +877,9 @@ export function BoardCanvas({
   const moveNodeDrag = (event: ReactPointerEvent<HTMLElement>) => {
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== event.pointerId) return;
-    const dx = (event.clientX - drag.startX) / viewport.scale;
-    const dy = (event.clientY - drag.startY) / viewport.scale;
+    const pointer = toWorld(event.clientX, event.clientY);
+    const dx = pointer.x - drag.startWorld.x;
+    const dy = pointer.y - drag.startWorld.y;
     if (!drag.moved && Math.abs(dx) + Math.abs(dy) < 3) return;
     drag.moved = true;
     const patch: Record<string, PositionPatch> = {};
@@ -869,8 +926,7 @@ export function BoardCanvas({
     if (!origins.size) return;
     groupDragRef.current = {
       pointerId: event.pointerId,
-      startX: event.clientX,
-      startY: event.clientY,
+      startWorld: toWorld(event.clientX, event.clientY),
       origins,
       last: new Map(origins),
       moved: false,
@@ -883,8 +939,9 @@ export function BoardCanvas({
   const moveGroupDrag = (event: ReactPointerEvent<HTMLElement>) => {
     const drag = groupDragRef.current;
     if (!drag || drag.pointerId !== event.pointerId) return;
-    const dx = (event.clientX - drag.startX) / viewport.scale;
-    const dy = (event.clientY - drag.startY) / viewport.scale;
+    const pointer = toWorld(event.clientX, event.clientY);
+    const dx = pointer.x - drag.startWorld.x;
+    const dy = pointer.y - drag.startWorld.y;
     if (!drag.moved && Math.abs(dx) + Math.abs(dy) < 3) return;
     drag.moved = true;
     const patch: Record<string, PositionPatch> = {};
@@ -921,8 +978,7 @@ export function BoardCanvas({
     resizeRef.current = {
       pointerId: event.pointerId,
       id: node.id,
-      startX: event.clientX,
-      startY: event.clientY,
+      startWorld: toWorld(event.clientX, event.clientY),
       origin: { x: node.x, y: node.y, width: node.width, height: node.height },
       last: { width: node.width, height: node.height },
       lockAspectRatio: node.type === "image" && Boolean(node.naturalWidth && node.naturalHeight),
@@ -933,8 +989,9 @@ export function BoardCanvas({
   const moveResize = (event: ReactPointerEvent<HTMLSpanElement>) => {
     const resize = resizeRef.current;
     if (!resize || resize.pointerId !== event.pointerId) return;
-    const dx = (event.clientX - resize.startX) / viewport.scale;
-    const dy = (event.clientY - resize.startY) / viewport.scale;
+    const pointer = toWorld(event.clientX, event.clientY);
+    const dx = pointer.x - resize.startWorld.x;
+    const dy = pointer.y - resize.startWorld.y;
     const { width: initialWidth, height: initialHeight } = resize.origin;
     const scale = resize.lockAspectRatio ? 1 + (dx * initialWidth + dy * initialHeight) / (initialWidth ** 2 + initialHeight ** 2) : 1;
     const width = Math.min(BOARD_LIMITS.maxNodeWidth, Math.max(BOARD_LIMITS.minNodeWidth, resize.lockAspectRatio ? initialWidth * scale : initialWidth + dx));
@@ -962,6 +1019,7 @@ export function BoardCanvas({
   };
 
   const beginConnect = (event: ReactPointerEvent<HTMLSpanElement>, node: BoardNode) => {
+    if (event.button !== 0 || spacePressedRef.current) return;
     event.preventDefault();
     event.stopPropagation();
     setConnectMenu(null);
@@ -988,19 +1046,20 @@ export function BoardCanvas({
   };
 
   const endConnect = (event: ReactPointerEvent<HTMLSpanElement>) => {
+    const state = connectRef.current;
+    if (!state || state.pointerId !== event.pointerId) return;
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId);
     }
-    const state = connectRef.current;
     connectRef.current = null;
     setConnect(null);
-    if (!state) return;
+    if (event.type === "pointercancel") return;
     const target = document.elementFromPoint(event.clientX, event.clientY)
       ?.closest<HTMLElement>("[data-board-node]");
     const targetId = target?.getAttribute("data-board-node-id");
     const targetNode = targetId ? nodeMap.get(targetId) : null;
     if (!targetNode) {
-      if (event.type !== "pointercancel" && containerRef.current) {
+      if (containerRef.current) {
         const rect = containerRef.current.getBoundingClientRect();
         if (event.clientX >= rect.left && event.clientX <= rect.right && event.clientY >= rect.top && event.clientY <= rect.bottom) {
           const point = toWorld(event.clientX, event.clientY);
@@ -1032,13 +1091,13 @@ export function BoardCanvas({
     const ownerGroup = batch ? foldedGroups.members.get(batch.owner.id) : undefined;
     return ownerGroup ? foldedGroups.bounds.get(ownerGroup) : undefined;
   };
-  const pathForEdge = (edge: { source: string; target: string }, motion?: Map<string, NodeRect>) => {
+  const pathForEdge = (edge: { source: string; target: string }, motion?: Map<string, NodeRect>, area?: NodeRect) => {
     const sourceGroup = foldedGroups.members.get(edge.source);
     const targetGroup = foldedGroups.members.get(edge.target);
     if (sourceGroup && sourceGroup === targetGroup) return "";
     const source = (sourceGroup ? undefined : motion?.get(edge.source)) ?? edgeEndpoint(edge.source, sourceGroup);
     const target = (targetGroup ? undefined : motion?.get(edge.target)) ?? edgeEndpoint(edge.target, targetGroup);
-    return source && target && source !== target ? edgePath(source, target) : "";
+    return source && target && source !== target ? edgePath(source, target, area) : "";
   };
   useImageResultMotion(containerRef, view?.id, imageResults.results, (positions, changed) => {
     const touched = new Set([...changed].flatMap(id => edgeIndex.get(id) ?? []));
@@ -1062,8 +1121,8 @@ export function BoardCanvas({
     const world = toWorld(event.clientX, event.clientY);
     setAddMenuOpen(false);
     setContextMenu({
-      x: Math.min(window.innerWidth - 210, event.clientX),
-      y: Math.min(window.innerHeight - 430, event.clientY),
+      x: event.clientX,
+      y: event.clientY,
       worldX: world.x,
       worldY: world.y,
     });
@@ -1207,6 +1266,7 @@ export function BoardCanvas({
     );
   };
 
+  if (!workspaceActive) return null;
   if (!view || !doc) {
     return (
       <div className="board-canvas is-loading" ref={containerRef}>
@@ -1296,19 +1356,11 @@ export function BoardCanvas({
 
         <svg className="board-edges" width={worldWidth} height={worldHeight} aria-hidden="true">
           {doc.edges.map((edge) => {
-            const d = pathForEdge(edge);
-            return (
-              <g key={edge.id} data-board-edge-id={edge.id}
-                ref={(element) => { if (element) edgeElements.current.set(edge.id, element); else edgeElements.current.delete(edge.id); }}
-                className={`board-edge ${edgeClass(edge)} ${selectedEdgeId === edge.id ? "is-selected" : ""}`}>
-                <path
-                  d={d}
-                  className="board-edge-hit"
-                  onPointerDown={(event) => { event.stopPropagation(); setSelectedEdgeId(edge.id); board.setSelection([]); }}
-                />
-                <path d={d} className="board-edge-line" />
-              </g>
-            );
+            const selected = selectedEdgeId === edge.id;
+            const movingGroup = imageResults.owners.has(edge.source) || imageResults.owners.has(edge.target);
+            const d = pathForEdge(edge, undefined, selected || movingGroup ? undefined : renderArea);
+            return d || movingGroup ? <CanvasEdge key={edge.id} id={edge.id} d={d} kind={edgeClass(edge)}
+              selected={selected} elements={edgeElements.current} /> : null;
           })}
           {connectPath ? <path d={connectPath} className="board-edge-line is-preview" /> : null}
         </svg>
@@ -1480,10 +1532,10 @@ export function BoardCanvas({
         </div>
       ) : null}
 
-      {contextMenu ? (
+      {contextMenu ? createPortal(
         <div
-          className="board-context-menu"
-          style={{ left: contextMenu.x, top: contextMenu.y }}
+          ref={contextMenuRef}
+          className="board-context-menu board-canvas-popup"
           role="menu"
           aria-label="画布操作"
           onPointerDown={(event) => event.stopPropagation()}
@@ -1562,7 +1614,8 @@ export function BoardCanvas({
           <button type="button" role="menuitem" disabled={!board.selection.length} onClick={() => { removeSelected(); setContextMenu(null); }}>
             <Trash2 size={13} /><span>删除选中</span>
           </button>
-        </div>
+        </div>,
+        document.body
       ) : null}
 
       <div className="board-canvas-controls" onPointerDown={(event) => event.stopPropagation()}>
@@ -1640,3 +1693,35 @@ export function BoardCanvas({
     </div>
   );
 }
+
+function sizeNode(node: BoardNode, imageDimensions: Record<string, ImageDimensions>, patch?: PositionPatch): BoardNode {
+  let positioned = patch ? { ...node, ...patch } as BoardNode : node;
+  // Compact cards saved with the previous default dimensions. Explicit sizes retain their bounds.
+  if (positioned.type === "config" && patch?.height === undefined
+    && positioned.width === BOARD_CONFIG_NODE_SIZE.width && positioned.height === 260) {
+    positioned = { ...positioned, height: BOARD_CONFIG_NODE_SIZE.height };
+  }
+  if (positioned.type !== "image" || !positioned.assetId) return positioned;
+  const dimensions = imageDimensions[positioned.assetId] ?? (positioned.naturalWidth && positioned.naturalHeight
+    ? { width: positioned.naturalWidth, height: positioned.naturalHeight } : null);
+  return dimensions ? { ...positioned, ...fitBoardImageSize(positioned, dimensions), naturalWidth: dimensions.width, naturalHeight: dimensions.height } : positioned;
+}
+
+const CanvasEdge = memo(function CanvasEdge({ id, d, kind, selected, elements }: {
+  id: string;
+  d: string;
+  kind: string;
+  selected: boolean;
+  elements: Map<string, SVGGElement>;
+}) {
+  const register = useCallback((element: SVGGElement | null) => {
+    if (element) elements.set(id, element);
+    else elements.delete(id);
+  }, [id, elements]);
+  return (
+    <g data-board-edge-id={id} ref={register} className={`board-edge ${kind} ${selected ? "is-selected" : ""}`}>
+      <path d={d} className="board-edge-hit" />
+      <path d={d} className="board-edge-line" />
+    </g>
+  );
+});

@@ -42,7 +42,9 @@ export { resolveVideoSelection, roleLabel, type VideoSelection } from "./agent-t
 export { VIDEO_DEFAULTS } from "../shared/video-capabilities.js";
 
 const nonEmpty = (max: number) => z.string().trim().min(1).max(max);
+import { MIDJOURNEY_VERSIONS } from "../shared/midjourney.js";
 const imageModelParameters = {
+  midjourneyVersion: z.enum(MIDJOURNEY_VERSIONS).optional().describe("仅 Midjourney 使用，提示词已指定版本时省略。"),
   imageSize: z.enum(BANANA_3_SIZES).optional().describe("以所选模型的 imageSizes 和图层限制为准。GPT Image 使用 size。"),
   bananaOptions: bananaOptionsSchema.optional().describe(`仅 Banana 3：${BANANA_GUIDE}`),
   quality: z.enum(EXTENDED_IMAGE_QUALITIES).optional().describe("图像渲染质量。xhigh 和 max 用于 GPT Image 2.5/2.6。"),

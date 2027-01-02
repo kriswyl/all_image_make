@@ -121,6 +121,65 @@ function skillPath(conversationId: string) {
   return `/api/conversations/${encodeURIComponent(conversationId)}/skills/sample-image-batch`;
 }
 
+type TaskListener = { onTask: (task: Task) => void; onOpen: () => void; onError: () => void };
+const taskStreams = new Map<string, { listeners: Set<TaskListener>; close: () => void; ready: boolean }>();
+
+// A library feed includes conversation assets. Never mix it with public subscribers.
+function subscribeTaskEvents(url: string, handlers: TaskListener) {
+  let stream = taskStreams.get(url);
+  if (!stream) {
+    let source: EventSource;
+    let timer: number | undefined;
+    let delay = 1000;
+    const listeners = new Set<TaskListener>();
+    const entry = { listeners, ready: false, close() { window.clearTimeout(timer); source.close(); } };
+    function connect() {
+      const current = source = new EventSource(url);
+      current.onmessage = event => {
+        if (current !== source) return;
+        let task: Task;
+        try { task = JSON.parse(event.data) as Task; } catch { return; }
+        listeners.forEach(listener => listener.onTask(task));
+      };
+      current.onopen = () => {
+        if (current !== source) return;
+        entry.ready = true;
+        delay = 1000;
+        listeners.forEach(listener => listener.onOpen());
+      };
+      current.onerror = () => {
+        if (current !== source || !listeners.size) return;
+        entry.ready = false;
+        // CONNECTING already has a native retry. CLOSED needs a new source.
+        if (current.readyState === EventSource.CLOSED && timer === undefined) {
+          timer = window.setTimeout(() => {
+            timer = undefined;
+            if (listeners.size) connect();
+          }, delay);
+          delay = Math.min(delay * 2, 30000);
+        }
+        listeners.forEach(listener => listener.onError());
+      };
+    }
+    connect();
+    stream = entry;
+    taskStreams.set(url, entry);
+  }
+  const listener = { ...handlers };
+  stream.listeners.add(listener);
+  if (stream.ready) queueMicrotask(() => {
+    if (stream.ready && stream.listeners.has(listener)) listener.onOpen();
+  });
+  return () => {
+    if (!stream.listeners.delete(listener) || stream.listeners.size) return;
+    stream.close();
+    taskStreams.delete(url);
+  };
+}
+
+const actionRetries = new Map<string, string>();
+const pendingActions = new Map<string, Promise<Task>>();
+
 export const api = {
   async localMcp(update?: import("../shared/local-mcp").McpPolicy, rotate = false, agent = false) {
     const { invoke } = await import("@tauri-apps/api/core");
@@ -224,22 +283,32 @@ export const api = {
   task: (id: string) => request<Task>(`/api/generations/${id}`),
   tasks: () => request<Task[]>("/api/generations"),
   library: () => request<Task[]>("/api/library"),
-  libraryPage: (options: { offset?: number; query?: string; kind?: string; mode?: string; includeChat?: boolean }) => {
+  libraryPage: (options: { offset?: number; query?: string; kind?: string; mode?: string; includeChat?: boolean }, signal?: AbortSignal) => {
     const params = new URLSearchParams({ limit: "60", offset: String(options.offset ?? 0), q: options.query ?? "", kind: options.kind ?? "all", mode: options.mode ?? "all" });
     if (options.includeChat) params.set("includeChat", "1");
-    return request<{ items: Task[]; hasMore: boolean }>(`/api/library?${params}`);
+    return request<{ items: Task[]; hasMore: boolean }>(`/api/library?${params}`, { signal });
   },
   cancel: (id: string) => request<Task>(`/api/generations/${id}/cancel`, { method: "POST" }),
-  retry: (id: string) => request<Task>(`/api/generations/${id}/retry`, { method: "POST" }),
+  retry: (id: string) => request<Task>(`/api/generations/${id}/retry`, { method: "POST", body: JSON.stringify({ intent: "regenerate" }) }),
   continueTaskQuery: (id: string) => request<Task>(`/api/generations/${id}/continue-query`, { method: "POST" }),
   recoverVideo: (id: string, remoteTaskId: string) => request<Task>(`/api/generations/${id}/recover-video`, {
     method: "POST", body: JSON.stringify({ remoteTaskId }),
   }),
-  midjourneyAction: (id: string, customId: string, label?: string) =>
-    request<Task>(`/api/generations/${id}/action`, {
-      method: "POST",
-      body: JSON.stringify({ customId, ...(label ? { label } : {}) }),
-    }),
+  midjourneyAction: (id: string, customId: string, label?: string) => {
+    const key = JSON.stringify([id, customId]);
+    const pending = pendingActions.get(key);
+    if (pending) return pending;
+    const operationKey = actionRetries.get(key) ?? crypto.randomUUID();
+    actionRetries.set(key, operationKey);
+    const result = request<Task>("/api/generations/" + id + "/action", {
+      method: "POST", body: JSON.stringify({ customId, label, operationKey }),
+    }).then(task => {
+      actionRetries.delete(key);
+      return task;
+    }).finally(() => pendingActions.delete(key));
+    pendingActions.set(key, result);
+    return result;
+  },
   /** keepFiles：只删记录，磁盘上的图片视频留着；detach：聊天记录连带摘掉对话引用 */
   deleteLibraryAsset: (id: string) => request<{ deleted: boolean }>(`/api/assets/${id}`, { method: "DELETE" }),
   deleteTask: (id: string, keepFiles = false, detach = false) => request<{ deleted: true }>(
@@ -618,10 +687,10 @@ export const api = {
   }),
   cancelBoardTask: (id: string, taskId: string) =>
     request<Task>(`/api/boards/${id}/tasks/${taskId}/cancel`, { method: "POST" }),
-  retryBoardTask: (id: string, taskId: string) =>
+  retryBoardTask: (id: string, taskId: string, restore = false) =>
     request<{ task: Task; resultNodeIds: string[]; configNodeId: string }>(
       `/api/boards/${id}/tasks/${taskId}/retry`,
-      { method: "POST" },
+      { method: "POST", body: JSON.stringify({ intent: restore ? "restore" : "regenerate" }) },
     ),
   boardAssets: (id: string) => request<Asset[]>(`/api/boards/${id}/assets`),
   boardProjectAssets: (id: string, options: { kind: string; query: string; offset: number }) => {
@@ -677,13 +746,8 @@ export const api = {
    * 重连成功会触发一次 `open`，调用方在那里重新拉一遍会话即可补齐错过的消息。
    */
   openTaskStream(handlers: { onTask: (task: Task) => void; onOpen: () => void; onError: () => void }, scope?: "library"): () => void {
-    const source = new EventSource(apiUrl(scope ? `/api/generations/events?scope=${scope}` : "/api/generations/events"));
-    source.onmessage = (event: MessageEvent<string>) => {
-      try { handlers.onTask(JSON.parse(event.data) as Task); } catch { /* 忽略无效事件 */ }
-    };
-    source.onopen = handlers.onOpen;
-    source.onerror = handlers.onError;
-    return () => source.close();
+    const url = apiUrl(scope ? `/api/generations/events?scope=${scope}` : "/api/generations/events");
+    return subscribeTaskEvents(url, handlers);
   },
 
   openConversationStream(

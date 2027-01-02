@@ -49,7 +49,7 @@ export function SeedreamOptionsFields({ model, value, onChange, watermark, onWat
         <div><div className="parameter-dependent-group">
           <p className="parameter-note">输入一张参考图，按返回张数计费。</p>
           {is55 ? <ParameterFields fields={[
-            { kind: "number", label: "输出张数上限（含底图）", value: value.maxLayerImages, min: 2, max: 100,
+            { kind: "number", label: "输出张数上限（含底图）", value: value.maxLayerImages, min: 2, max: 100, allowEmpty: true,
               placeholder: "30", disabled, onChange: maxLayerImages => onChange({ ...value, maxLayerImages }) },
             { kind: "switch", label: "识别文字图层（OCR）", value: value.textRecognition ?? false, disabled,
               onChange: textRecognition => onChange({ ...value, textRecognition: textRecognition || undefined }) },

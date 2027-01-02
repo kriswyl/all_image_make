@@ -704,6 +704,7 @@ export function BoardWorkspace({
     try {
       const task = await api.task(taskId);
       if (task.canRecoverVideo) { setDiagnosticTask(task); return; }
+      if (task.canRedownload || task.errorCode === "VIDEO_TIMEOUT") { await board.retryTask(taskId, true); return; }
       if (confirmGeneration({ kind: "生成", model: task.model, channel: task.channelName, retry: true })) await board.retryTask(taskId);
     } catch (error) { onToast("error", error instanceof Error ? error.message : "读取任务失败"); }
   }, [board, onToast]);
@@ -751,14 +752,20 @@ export function BoardWorkspace({
   async function retryRunTasks(taskIds: string[]) {
     if (productionRun.running || board.submitting) { runError("请先暂停计划并等当前提交结束"); return; }
     const safe: string[] = [];
+    const restored = new Map<string, string>();
     for (const id of taskIds) {
       try {
         const task = await api.task(id);
+        if (task.canRedownload || task.errorCode === "VIDEO_TIMEOUT") {
+          if (await board.retryTask(id, true)) restored.set(id, id);
+          continue;
+        }
         if (task.canRecoverVideo && taskIds.length === 1) { setDiagnosticTask(task); return; }
         if (!task.canRecoverVideo && (taskIds.length === 1 || !["SUBMISSION_UNKNOWN", "REQUEST_TIMEOUT", "REQUEST_NETWORK_ERROR"].includes(task.errorCode ?? ""))) safe.push(id);
       } catch (error) { onToast("error", error instanceof Error ? error.message : "任务读取失败"); }
     }
-    if (safe.length < taskIds.length) onToast("error", "未确认上游结果的请求已跳过，请查看诊断后单独确认重试");
+    if (restored.size) productionRun.applyRetries(restored);
+    if (safe.length + restored.size < taskIds.length) onToast("error", "未确认上游结果的请求已跳过，请查看诊断后单独确认重试");
     if (!safe.length || !confirmGeneration({ kind: "画布生成", model: "沿用原任务", retry: true,
       detail: safe.length === 1 ? "请先核对渠道记录，确认需要补发这 1 项。" : `将重试 ${safe.length} 项。` })) return;
     const replacements = new Map<string, string>();

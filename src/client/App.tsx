@@ -1,6 +1,6 @@
 import { monitorService } from "./hooks/monitorService";
 import { BRAND } from "../shared/brand.generated";
-import { lazy, useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertCircle, CheckCircle2, Minus, Moon, PanelLeft, PanelLeftClose, Square, Sun, X,
 } from "lucide-react";
@@ -9,14 +9,14 @@ import { api, isTauriRuntime } from "./api";
 import { copyImageToClipboard } from "./clipboard";
 import { AddChannelWizard } from "./channels/AddChannelWizard";
 import { ChannelDialog } from "./channels/ChannelDialog";
-import { ChannelsView } from "./channels/ChannelsView";
+
 import { ChatView } from "./ChatView";
 import { ChannelPicker } from "./chat/ChannelPicker";
 import { ModelPicker } from "./chat/ModelPicker";
 import { LazyVideoThumb } from "./LazyVideoThumb";
 import { MaskEditorDialog } from "./MaskEditorDialog";
 import { MusicMiniPlayer } from "./views/MusicPlayerViews";
-import { GenerateView } from "./views/GenerateView";
+
 import { ParamChips } from "./ParamChips";
 import { PromptPolishButton } from "./PromptPolishButton";
 import { useFileDrop } from "./useFileDrop";
@@ -31,7 +31,7 @@ import type { InpaintMaskController, ReferenceController, Toast, View } from "./
 import { useInpaintMask, useReferenceImages } from "./hooks/useReferenceImages";
 import { useMediaBuckets } from "./hooks/useMediaBuckets";
 import { usePublicTaskEvents } from "./hooks/usePolling";
-import { ClearHistoryDialog, HistoryView } from "./views/HistoryView";
+
 import { SettingsDialog } from "./dialogs/SettingsDialog";
 import { DiagnosticDialog } from "./dialogs/DiagnosticDialog";
 import { setThemeMode, useTheme } from "./theme";
@@ -40,6 +40,10 @@ import { ContextSidebar, NavigationRail, isCreationView, navigationMode, type Cr
 import { WorkspaceSurface } from "./WorkspaceSurface";
 import { useHistoryNavigation } from "./views/history-navigation";
 
+const GenerateView = lazy(() => import("./views/GenerateView").then(m => ({ default: m.GenerateView })));
+const ChannelsView = lazy(() => import("./channels/ChannelsView").then(m => ({ default: m.ChannelsView })));
+const HistoryView = lazy(() => import("./views/HistoryView").then(m => ({ default: m.HistoryView })));
+const ClearHistoryDialog = lazy(() => import("./views/HistoryView").then(m => ({ default: m.ClearHistoryDialog })));
 const BoardWorkspace = lazy(() => import("./board/BoardWorkspace").then(m => ({ default: m.BoardWorkspace })));
 const MusicGenerateView = lazy(() => import("./MusicGenerateView").then(m => ({ default: m.MusicGenerateView })));
 const SpeechGenerateView = lazy(() => import("./SpeechGenerateView").then(m => ({ default: m.SpeechGenerateView })));
@@ -901,14 +905,14 @@ export function App() {
       ) : null}
       {diagnosticTask ? <DiagnosticDialog task={diagnosticTask} onClose={() => setDiagnosticTask(null)} onVideoRecovered={onVideoRecovered} /> : null}
       {clearRequest ? (
-        <ClearHistoryDialog
+        <Suspense fallback={null}><ClearHistoryDialog
           mode={clearRequest.mode}
           count={clearRequest.count}
           label={clearRequest.label}
           hasChatRecords={clearRequest.tasks.some((task) => task.historySource === "chat")}
           onClose={() => setClearRequest(null)}
           onConfirm={(keepFiles) => confirmClear(clearRequest, keepFiles)}
-        />
+        /></Suspense>
       ) : null}
       {assetDirOpen ? (
         <SettingsDialog

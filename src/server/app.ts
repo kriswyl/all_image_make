@@ -15,6 +15,7 @@ import { AppDatabase } from "./db.js";
 import { KeyStore } from "./key-store.js";
 import { TAVILY_KEY_ID } from "./web-settings.js";
 import { TaskRunner, normalizeError } from "./tasks.js";
+import { warmLargePreview } from "./vision.js";
 import { AgentService } from "./agent.js";
 import { publicChannel } from "./routes/channel-config.js";
 import { ok, fail, routeParam } from "./routes/http.js";
@@ -81,7 +82,10 @@ export function createApp(options: { dataDir?: string } = {}) {
   const wpsPreviews = getWpsPreviewJobs(db);
   const sessionKeys = new KeyStore(db.dataDir);
   try { sessionKeys.retainOnly([MCP_KEY, TAVILY_KEY_ID, ...db.listChannels().map((channel) => channel.id)]); } catch { console.warn("启动时清理旧渠道密钥失败，保留原文件"); }
-  const runner = new TaskRunner(db, sessionKeys);
+  const runner = new TaskRunner(db, sessionKeys, async (id, file) => {
+    const asset = db.getAsset(id);
+    if (asset) await warmLargePreview(db, asset, file);
+  });
   const agent = new AgentService(db, runner, sessionKeys);
   const context: AppContext = { db, sessionKeys, runner, agent };
 
@@ -178,7 +182,7 @@ export function createApp(options: { dataDir?: string } = {}) {
 
   registerChannelRoutes(app, db, sessionKeys);
 
-  registerGenerationRoutes(app, db, runner, sessionKeys);
+  registerGenerationRoutes(app, db, runner, sessionKeys, agent);
   registerSkillRoutes(app, db, runner, sessionKeys);
   registerLocalWorkspaceRoutes(app, db, (id) => agent.isRunning(id));
 

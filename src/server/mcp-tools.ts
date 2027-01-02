@@ -3,6 +3,7 @@ import { randomUUID, createHash } from "node:crypto";
 import { z } from "zod";
 import { generationSchema, referenceImageMimeTypes } from "../shared/generation-schema.js";
 import { videoInputFields } from "../shared/video-modes.js";
+import { MIDJOURNEY_VERSIONS } from "../shared/midjourney.js";
 import { creativeModel } from "../shared/creative-model.js";
 import type { McpPolicy } from "../shared/local-mcp.js";
 import { buildCapabilityAliases, resolveGenerationAlias } from "./capabilities.js";
@@ -74,6 +75,8 @@ export function creationTools(db: AppDatabase, runner: TaskRunner, policy: McpPo
           deny("不支持的参数 " + field + "，请用 model_inspect 查询");
       }
       const input: Record<string, unknown> = { ...args.parameters, channelId: alias.channelId, model: alias.model, prompt: args.prompt };
+      if (input.midjourneyVersion !== undefined && (adapter !== "midjourney" ||
+        !MIDJOURNEY_VERSIONS.some(version => version === input.midjourneyVersion))) deny("不支持的 Midjourney 版本");
       if (input.count !== undefined && input.count !== 1) deny("每次调用仅允许单次生成");
       const images: ReferenceImageUpload[] = [], videos: ReferenceMediaUpload[] = [], audios: ReferenceMediaUpload[] = [];
       let mask: { bytes: Buffer; mimeType: "image/png"; fileName: string } | undefined;

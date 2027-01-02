@@ -654,6 +654,36 @@ export class AppDatabase {
     return this.tasks.createTask(input);
   }
 
+  markRecovery(taskId: string) {
+    this.db.prepare("INSERT OR IGNORE INTO output_recoveries(task_id) VALUES (?)").run(taskId);
+  }
+
+  hasRecovery(taskId: string) {
+    return !!this.db.prepare("SELECT 1 FROM output_recoveries WHERE task_id=?").get(taskId);
+  }
+
+  pruneOutputs() {
+    // Retain task identity, never signed links, after the recovery window.
+    this.db.exec(`DELETE FROM pending_outputs WHERE task_id IN (
+      SELECT id FROM tasks WHERE status IN ('cancelled','succeeded') OR
+        (status='failed' AND julianday(finished_at) < julianday('now','-30 days'))
+    )`);
+  }
+
+  // Signed URLs stay out of task views, events and diagnostic exports.
+  rememberOutput(taskId: string, slot: string, source: unknown) {
+    this.db.prepare("INSERT OR REPLACE INTO pending_outputs VALUES (?, ?, ?)").run(taskId, slot, JSON.stringify(source));
+  }
+
+  pendingOutputs(taskId: string) {
+    return this.db.prepare("SELECT source FROM pending_outputs WHERE task_id = ? ORDER BY rowid").all(taskId)
+      .map(row => JSON.parse(String(row.source)) as import("./output-recovery.js").PendingOutput);
+  }
+
+  forgetOutput(taskId: string, slot: string) {
+    this.db.prepare("DELETE FROM pending_outputs WHERE task_id = ? AND slot = ?").run(taskId, slot);
+  }
+
   getTaskRow(id: string): TaskRow | null {
     return this.tasks.getTaskRow(id);
   }
@@ -679,7 +709,17 @@ export class AppDatabase {
   }
 
   updateTask(id: string, patch: TaskPatch) {
-    return this.tasks.updateTask(id, patch);
+    if (patch.status !== "succeeded" && patch.status !== "cancelled") return this.tasks.updateTask(id, patch);
+    this.db.exec("SAVEPOINT finish_output");
+    try {
+      const result = this.tasks.updateTask(id, patch);
+      this.db.prepare("DELETE FROM pending_outputs WHERE task_id = ?").run(id);
+      this.db.exec("RELEASE finish_output");
+      return result;
+    } catch (error) {
+      this.db.exec("ROLLBACK TO finish_output; RELEASE finish_output");
+      throw error;
+    }
   }
 
   /** 进程重启后仍停留在进行中状态的任务，需要被标记为失败 */

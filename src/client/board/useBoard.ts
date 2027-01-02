@@ -150,7 +150,7 @@ export interface UseBoardResult {
     timeoutSeconds?: number;
   }, expectedChannelId?: string) => Promise<{ taskId: string | null; taskIds?: string[]; kind: "image" | "video" | "text" | "audio"; resultNodeIds: string[] } | null>;
   cancelTask: (taskId: string) => Promise<void>;
-  retryTask: (taskId: string) => Promise<{ taskId: string; resultNodeIds: string[] } | null>;
+  retryTask: (taskId: string, restore?: boolean) => Promise<{ taskId: string; resultNodeIds: string[] } | null>;
   uploadAsset: (file: File, position?: { x: number; y: number }) => Promise<Asset | null>;
   removeAsset: (assetId: string) => Promise<void>;
   rename: (title: string) => Promise<void>;
@@ -822,11 +822,11 @@ export function useBoard(
     }
   }, [applyLocal]);
 
-  const retryTask = useCallback(async (taskId: string) => {
+  const retryTask = useCallback(async (taskId: string, restore = false) => {
     const boardId = boardIdRef.current;
     if (!boardId) return null;
     try {
-      const result = await api.retryBoardTask(boardId, taskId);
+      const result = await api.retryBoardTask(boardId, taskId, restore);
       if (viewRef.current?.id !== boardId) return null;
       const resultIds = new Set(result.resultNodeIds);
       applyLocal((doc) => ({

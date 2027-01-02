@@ -446,10 +446,11 @@ export interface Task {
   attemptCount: number;
   errorCode: string | null;
   errorMessage: string | null;
+  canRedownload?: boolean;
   canRecoverVideo?: boolean;
   upstreamTaskId?: string;
   /** 上游任务的附加元数据，包括 Midjourney 操作和 Suno 成品信息 */
-  remoteMeta?: { midjourney?: MidjourneyMeta; suno?: SunoTaskMeta; seedream?: SeedreamTaskMeta } | null;
+  remoteMeta?: { midjourney?: MidjourneyMeta; suno?: SunoTaskMeta; seedream?: SeedreamTaskMeta; happyWan?: { warning: string } } | null;
   assets: Asset[];
   /**
    * 提交时的参数快照（脱敏）。来自任务落库的 `input_json`，之后改表单不会影响它；

@@ -82,6 +82,15 @@ export function DiagnosticDialog({ task, onClose, onVideoRecovered }: { task: Ta
     }
   }
 
+  const canDownload = currentTask.canRedownload;
+  async function redownload() {
+    if (recovering) return;
+    setRecovering(true);
+    setRecoveryError("");
+    try { setRecovered(await api.continueTaskQuery(currentTask.id)); }
+    catch (error) { setRecoveryError(error instanceof Error ? error.message : "重新下载失败"); }
+    finally { setRecovering(false); }
+  }
   const terminal = terminalStatuses.includes(currentTask.status);
   useEffect(() => {
     if (recovered?.id === currentTask.id && currentTask.status === "succeeded") onVideoRecovered?.(currentTask);
@@ -94,7 +103,13 @@ export function DiagnosticDialog({ task, onClose, onVideoRecovered }: { task: Ta
         <button type="button" className="icon-button" aria-label="关闭" onClick={onClose}><X size={18} /></button>
       </div>
       <div className="diagnostic-summary">
-        <StatusBadge status={currentTask.status} /><span>{currentTask.model}</span><code title={currentTask.id}>{currentTask.id.slice(0, 8)}</code>
+        {canDownload ? <strong>归档待恢复</strong> : <StatusBadge status={currentTask.status} />}
+        {canDownload && <>
+          {currentTask.upstreamTaskId && <code>上游 ID {currentTask.upstreamTaskId}</code>}
+          <button type="button" className="secondary-button" disabled={recovering} onClick={() => void redownload()}>重新下载</button>
+          <span>仅恢复原产物，不重新生成</span>
+          {recoveryError && <span role="alert">{recoveryError}</span>}
+        </>}<span>{currentTask.model}</span><code title={currentTask.id}>{currentTask.id.slice(0, 8)}</code>
         <span>创建 {time(currentTask.createdAt)}</span>
         {currentTask.finishedAt ? <span>结束 {time(currentTask.finishedAt)}</span> : null}
         {seedream?.returnedModel ? <span>上游模型 {seedream.returnedModel}</span> : null}

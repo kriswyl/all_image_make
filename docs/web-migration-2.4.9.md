@@ -72,7 +72,7 @@ Web 逐项核对工作台、画布、聊天生成与编辑、模型查询、Skil
 - **创作首页**。仅空闲、无消息、无流式内容时显示。冷白底、墨蓝山脊与朱红太阳、系统无衬线字体。输入框复用现有 Composer。四类快捷入口和两组共八张灵感封面，点击只填入提示词，用户确认发送。封面各自取景。短窗口优先保留输入和发送，逐级缩减装饰，长文和附件可在输入区内部滚动。Web 另测移动键盘、安全区和暗色模式。
 - **页面加载**。画布、音乐、语音、视频按需加载。任务生命周期独立于页面挂载。
 
-参考 src/client/chat/{rows.ts,MessageBubble.tsx,ThinkingPanel.tsx,CreationHome.tsx,creation-home.css}、src/client/public/inspiration-folio-8-v1.png、src/client/ChatView.tsx、src/server/agent-recovery.ts。移植首页时同步带上封面资源，按 Web 静态资源路径调整。
+参考 src/client/chat/{rows.ts,MessageBubble.tsx,ThinkingPanel.tsx,CreationHome.tsx,creation-home.css}、src/client/ChatView.tsx、src/server/agent-recovery.ts。首页作品封面位于 src/client/public/inspiration/*.webp，移植时同步带上该目录。
 
 ## 5. 分批验收
 

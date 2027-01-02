@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { createPortal } from "react-dom";
 import { AlertCircle, Copy, Download, Ellipsis, Eye, Grid2X2, Image as ImageIcon, List, RotateCcw, Square, Wand2, X } from "lucide-react";
-import { midjourneyButtonLabel, midjourneyUsableButtons, type MidjourneyButton } from "../../shared/midjourney";
+import { midjourneyButtonLabel, midjourneyTaskButtons, type MidjourneyButton } from "../../shared/midjourney";
 import type { Asset, Task } from "../../shared/types";
 import { api } from "../api";
 import type { ReferenceController, Toast } from "../app-shared";
@@ -37,8 +37,7 @@ export function ImageResultWorkspace({ task, tasks, references, onDiagnostics, o
   const historyListId = useId();
   const historyScroll = useRef<{ taskId: string; fraction: number; atTop: boolean; restoredTop?: number } | null>(null);
   // U1–U4 选图与真正的放大共用 mj_upscale。单图仅排除渠道重复返回的四宫格按钮。
-  const midjourneyButtons = midjourneyUsableButtons(task?.remoteMeta?.midjourney?.buttons ?? [])
-    .filter(button => task?.model !== "mj_upscale" || !/^[UV]\s*[1-4]$/i.test(button.label?.trim() ?? ""));
+  const midjourneyButtons = midjourneyTaskButtons(task?.model, task?.remoteMeta?.midjourney?.buttons ?? []);
   const continueQuery = task?.errorCode === "VIDEO_TIMEOUT";
   // 生成中的任务占据固定位置，完成后原位变成缩略图。
   const recentTasks = tasks.slice(0, 12);
@@ -86,7 +85,7 @@ export function ImageResultWorkspace({ task, tasks, references, onDiagnostics, o
     // Retain the visible asset as one-column rows become pairs.
     list.scrollTop = anchor.atTop ? 0 : tile.offsetTop + anchor.fraction * tile.offsetHeight;
     anchor.restoredTop = list.scrollTop;
-  }, [historyExpanded]);
+  }, [historyExpanded, workspaceActive]);
 
   const activeAsset = task?.assets.find((item) => item.id === selectedAssetId) ?? task?.assets[0] ?? null;
   useEffect(() => { setSelectedAssetId(null); }, [task?.id]);
@@ -186,8 +185,8 @@ export function ImageResultWorkspace({ task, tasks, references, onDiagnostics, o
       <div className="image-result-tools is-inline" role="group" aria-label="任务操作">
         {busy ? <button type="button" className="secondary-button" title="取消任务" onClick={() => void cancel()}><Square size={16} />取消</button>
           : task.status === "failed" || task.status === "cancelled" ? (
-            <button type="button" className="secondary-button" title={continueQuery ? "继续查询" : "按原参数重新生成"} onClick={() => void retry()}>
-              <RotateCcw size={16} />{continueQuery ? "续查" : "重绘"}
+            <button type="button" className="secondary-button" title={task?.canRedownload ? "恢复原图片" : continueQuery ? "继续查询" : "按原参数重新生成"} onClick={() => void retry()}>
+              <RotateCcw size={16} />{task?.canRedownload ? "重新下载" : continueQuery ? "续查" : "重绘"}
             </button>
           ) : null}
         <button type="button" className="secondary-button" onClick={() => onDiagnostics(task)}><Eye size={16} />诊断</button>
@@ -198,11 +197,12 @@ export function ImageResultWorkspace({ task, tasks, references, onDiagnostics, o
   const historyActions: ImageAction[] = historyAsset && historyTask ? [
     { label: "下载", icon: Download, disabled: downloading, onSelect: () => void download(historyAsset) },
     { label: "复制", icon: Copy, disabled: copying, onSelect: () => void copyResultImage(historyAsset) },
-    { label: "重绘", icon: RotateCcw, onSelect: () => void retryImageResult(historyTask, onTask, onToast) },
+    { label: historyTask.canRedownload ? "重新下载" : "重绘", icon: RotateCcw, onSelect: () => void retryImageResult(historyTask, onTask, onToast) },
     { label: "诊断", icon: Eye, onSelect: () => onDiagnostics(historyTask) },
     { label: "添加参考图", icon: Wand2, disabled: references.reading, onSelect: () => void references.addFromAsset(historyAsset) },
   ] : [];
 
+  if (!workspaceActive) return null;
   return (
     <section className={`image-results${recentTasks.length ? " has-history" : ""}${historyExpanded ? " is-history-expanded" : ""}`} aria-label="图片生成结果">
       <div className="image-preview-column">
@@ -216,7 +216,7 @@ export function ImageResultWorkspace({ task, tasks, references, onDiagnostics, o
             { label: "参考", tooltip: "用作参考图", icon: Wand2, disabled: references.reading, onSelect: () => void references.addFromAsset(activeAsset) },
           ]} actions={[
             { label: "复制", tooltip: "复制图片（Ctrl+C）", icon: Copy, disabled: copying, onSelect: () => void copyResultImage(activeAsset) },
-            ...(!busy ? [{ label: continueQuery ? "续查" : "重绘", tooltip: continueQuery ? "继续查询原任务" : "按原参数重新生成", icon: RotateCcw, onSelect: () => void retry() }] : []),
+            ...(!busy ? [{ label: task?.canRedownload ? "重新下载" : continueQuery ? "续查" : "重绘", tooltip: task?.canRedownload ? "恢复原图片" : continueQuery ? "继续查询原任务" : "按原参数重新生成", icon: RotateCcw, onSelect: () => void retry() }] : []),
             { label: "诊断", icon: Eye, onSelect: () => onDiagnostics(task) },
           ]}>
             <button className="image-preview-trigger" type="button" onClick={() => setPreviewAsset(activeAsset)} aria-label="放大预览图片">
@@ -239,7 +239,7 @@ export function ImageResultWorkspace({ task, tasks, references, onDiagnostics, o
           ) : task?.status === "failed" ? (
             <div className="task-error" role="status">
               <AlertCircle size={24} />
-              <strong>{task.errorCode === "VIDEO_TIMEOUT" ? "查询已暂停" : task.errorCode || "生成失败"}</strong>
+              <strong>{task.canRedownload ? "归档待恢复" : task.errorCode === "VIDEO_TIMEOUT" ? "查询已暂停" : task.errorCode || "生成失败"}</strong>
               {task.errorMessage ? <span>{task.errorMessage}</span> : null}
             </div>
           ) : (

@@ -102,6 +102,15 @@ it("四类生成共享模型别名与任务系统，保留首帧并隔离任务�
   const preferred = buildCapabilityAliases(ctx.db.listChannels()).find(a=>a.model==="gpt-image-1")!;
   ctx.db.setSetting("agentDefaultImageAlias",preferred.alias);
   expect(data(await call("generate_image",simple)).model).toBe("gpt-image-1");
+  await request(app).post("/api/channels").send({name:"mj",baseUrl:"http://127.0.0.1:1",adapterType:"midjourney",authType:"none",
+    authHeaderName:"",secretEnv:"",endpoint:"/mj/submit/imagine",models:["mj_imagine"],enabled:true,allowPrivateNetwork:true}).expect(201);
+  const mj = buildCapabilityAliases(ctx.db.listChannels()).find(a=>a.model==="mj_imagine")!;
+  const generate = (model: string, version: string) => call("generate_image", {prompt:"MJ", model, requestId:randomUUID(),
+    parameters:{midjourneyVersion:version}});
+  expect((await generate(preferred.alias, "9")).isError).toBe(true);
+  expect((await generate(mj.alias, "999")).isError).toBe(true);
+  expect(data(await generate(mj.alias, "9")).status).toBe("succeeded");
+  expect(create.mock.calls.at(-1)?.[0].midjourneyVersion).toBe("9");
   await enable({video:true});
   expect((await rpc("initialize")).body.result.instructions).toBeUndefined();
   expect((await rpc("tools/call",{name:"generate_image",arguments:simple})).body.error.code).toBe(-32602);

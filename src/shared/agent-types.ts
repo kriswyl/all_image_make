@@ -248,6 +248,8 @@ export interface GenerateImageArgs {
   modelHint?: string;
   size?: string;
   aspectRatio?: string;
+  /** Midjourney 版本（9/8.2/7/6.1/6）；提示词已写 --v/--version 时不重复拼接 */
+  midjourneyVersion?: string;
   /**
    * gemini 系站点的输出尺寸（1K / 2K / 4K，Banana 3 另支持 8K，大小写敏感）。
    * 和 `size` 并存是因为两者的适用面不同：OpenAI 系认 `size`，gemini 系只认这个。
@@ -289,6 +291,7 @@ export interface EditImageArgs {
   size?: string;
   aspectRatio?: string;
   imageSize?: string;
+  midjourneyVersion?: string;
   quality?: string;
   complexity?: ImageComplexity | null;
   seedreamOptions?: SeedreamOptions;

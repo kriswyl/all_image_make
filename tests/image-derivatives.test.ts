@@ -5,7 +5,7 @@ import request from "supertest";
 import { expect, it } from "vitest";
 import { createApp } from "../src/server/app.js";
 import { sharpJpegPreview, withImageWork } from "../src/server/image-derivatives.js";
-import { ensureThumbnail } from "../src/server/vision.js";
+import { warmLargePreview, ensureThumbnail } from "../src/server/vision.js";
 
 it("generates reusable derivatives without changing the original, preserves alpha, and repairs a corrupt thumbnail", async () => {
   const dataDir = await fs.mkdtemp(path.resolve(".derivative-test-"));
@@ -20,6 +20,9 @@ it("generates reusable derivatives without changing the original, preserves alph
     const thumbPath = path.join(db.thumbsDir, "alpha.jpg");
     await fs.writeFile(thumbPath, "not a JPEG");
     const asset = db.getAsset("alpha")!;
+    await warmLargePreview(db, asset, originalPath);
+    expect(await sharp(thumbPath).metadata()).toMatchObject({ width: 512, height: 256 });
+    await fs.writeFile(thumbPath, "damaged again");
     expect(await Promise.all([ensureThumbnail(db, asset), ensureThumbnail(db, asset)])).toEqual(["alpha.jpg", "alpha.jpg"]);
     expect(await sharp(thumbPath).metadata()).toMatchObject({ width: 512, height: 256, format: "jpeg" });
     const preview = await request(app).get("/api/assets/alpha/preview").expect("Content-Type", /webp/).expect(200)

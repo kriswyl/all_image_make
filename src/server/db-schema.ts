@@ -48,6 +48,14 @@ export function initializeSchema(db: DatabaseSync, defaultAssetsDir: string): vo
       );
       CREATE INDEX IF NOT EXISTS tasks_created_idx ON tasks(created_at DESC);
       CREATE INDEX IF NOT EXISTS tasks_remote_idx ON tasks(channel_id, remote_task_id);
+      CREATE TABLE IF NOT EXISTS output_recoveries (
+        task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE
+      );
+      CREATE TABLE IF NOT EXISTS pending_outputs (
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        slot TEXT NOT NULL, source TEXT NOT NULL,
+        PRIMARY KEY(task_id, slot)
+      );
       CREATE TABLE IF NOT EXISTS assets (
         id TEXT PRIMARY KEY,
         task_id TEXT NOT NULL,

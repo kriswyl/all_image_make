@@ -11,7 +11,9 @@ import type { AppDatabase } from "../db.js";
 import type { KeyStore } from "../key-store.js";
 import { referenceMediaKindOf } from "../reference-video.js";
 import { AppError, type TaskRunner, type MaskImageUpload, type ReferenceImageUpload } from "../tasks.js";
-import { midjourneyModelForCustomId } from "../../shared/midjourney.js";
+import { createHash } from "node:crypto";
+import type { AgentService } from "../agent.js";
+import { midjourneyButtonLabel, midjourneyTaskButtons, midjourneyModelForCustomId } from "../../shared/midjourney.js";
 import { detachAssetFromBoards } from "../board.js";
 import { referenceImageMimeTypes, referenceVideoUpload } from "./uploads.js";
 import { removeStoredFiles } from "./files.js";
@@ -52,6 +54,7 @@ const referenceMediaUpload = multer({
 });
 
 const midjourneyActionSchema = z.object({
+  operationKey: z.string().uuid().optional(),
   customId: z.string().trim().min(1).max(500),
   label: z.string().trim().max(40).optional(),
 });
@@ -105,7 +108,8 @@ function staleTaskIds(db: AppDatabase): string[] {
     .map((row) => row.id);
 }
 
-export function registerGenerationRoutes(app: Express, db: AppDatabase, runner: TaskRunner, sessionKeys: KeyStore) {
+export function registerGenerationRoutes(app: Express, db: AppDatabase, runner: TaskRunner, sessionKeys: KeyStore, agent?: AgentService) {
+  const pendingActions = new Map<string, ReturnType<TaskRunner["create"]>>();
   app.post("/api/generations/reference-video", referenceVideoUpload.single("file"), asyncHandler(async (req, res) => {
     if (!req.file) throw new AppError("UPLOAD_EMPTY", "没有收到视频文件", 400);
     let body: unknown;
@@ -298,7 +302,9 @@ export function registerGenerationRoutes(app: Express, db: AppDatabase, runner: 
   });
 
   app.post("/api/generations/:id/retry", asyncHandler(async (req, res) => {
-    res.status(202).json(ok(await runner.retry(routeParam(req.params.id))));
+    const id = routeParam(req.params.id);
+    res.status(202).json(ok(req.body?.intent === "restore" ? runner.continuePolling(id)
+      : await runner.retry(id, req.body?.intent === "regenerate")));
   }));
 
   app.post("/api/generations/:id/continue-query", (req, res) => {
@@ -324,30 +330,52 @@ export function registerGenerationRoutes(app: Express, db: AppDatabase, runner: 
     if (parent.status !== "succeeded") {
       return res.status(409).json(fail("TASK_NOT_READY", "任务还没有成功完成"));
     }
-    if (!parent.remoteTaskId) {
+    const remoteTaskId = parent.remoteTaskId;
+    if (!remoteTaskId) {
       return res.status(409).json(fail("REMOTE_TASK_MISSING", "这个任务没有上游任务 id，不能继续操作"));
     }
     const input = midjourneyActionSchema.parse(req.body ?? {});
     // 使用父任务真实按钮和版本，不依赖客户端翻译后的文案。
-    const buttons = db.getTaskView(parent.id)?.remoteMeta?.midjourney?.buttons;
+    const buttons = midjourneyTaskButtons(parent.model, db.getTaskView(parent.id)?.remoteMeta?.midjourney?.buttons ?? []);
     const original = Array.isArray(buttons) && buttons.find(button => button?.customId === input.customId);
     if (!original) {
       return res.status(400).json(fail("MJ_ACTION_INVALID", "这个按钮不属于该 Midjourney 任务"));
     }
     const model = midjourneyModelForCustomId(input.customId, typeof original.label === "string" ? original.label : undefined);
     if (!model) return res.status(400).json(fail("MJ_ACTION_UNKNOWN", "这个 Midjourney 按钮需要额外输入，暂不支持"));
-    const task = await runner.create({
+    const label = midjourneyButtonLabel(original);
+    // Bind a retry to exactly this parent and upstream button. The task row survives restarts.
+    const key = input.operationKey && createHash("sha256").update(JSON.stringify([parent.id, original.customId, input.operationKey])).digest("hex");
+    const actionId = key ? [key.slice(0,8), key.slice(8,12), "4"+key.slice(13,16), "8"+key.slice(17,20), key.slice(20,32)].join("-") : undefined;
+    const submit = () => runner.create({
       channelId: channel.id,
       model,
       ...(original.v9 && { midjourneyVersion: "9" }),
-      prompt: input.label?.trim() || "Midjourney 后续操作",
+      prompt: label,
       midjourneyAction: {
-        taskId: parent.remoteTaskId,
+        taskId: remoteTaskId,
         customId: input.customId,
-        ...(input.label?.trim() ? { label: input.label.trim() } : {}),
+        label,
       },
       timeoutMs: 180_000,
-    }, [], undefined, parent.libraryScope === "conversation" || (parent.libraryScope === "legacy" && db.taskHasConversationReferences(parent.id)) ? "conversation" : "public", parent.ownerConversationId ?? undefined);
+    }, [], undefined, parent.libraryScope === "conversation" || (parent.libraryScope === "legacy" && db.taskHasConversationReferences(parent.id)) ? "conversation" : "public", parent.ownerConversationId ?? undefined, undefined, actionId);
+    const resolveAction = async () => {
+      if (!actionId) return submit();
+      const existing = db.getTaskView(actionId);
+      if (existing) return existing;
+      const inflight = pendingActions.get(actionId);
+      if (inflight) return inflight;
+      const pending = submit().finally(() => pendingActions.delete(actionId));
+      pendingActions.set(actionId, pending);
+      return pending;
+    };
+    const task = await resolveAction();
+    if (agent && parent.libraryScope !== "public") {
+      const chat = db.findConversationByTask(parent.id);
+      if (chat && (!parent.ownerConversationId || parent.ownerConversationId === chat.id)) {
+        agent.trackMidjourneyAction(chat.id, task.id, task.model, label);
+      }
+    }
     res.status(202).json(ok(task));
   }));
 

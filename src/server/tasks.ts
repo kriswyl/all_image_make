@@ -2,6 +2,8 @@ import { GEMINI_OMNI_VIDEO_ADAPTER, geminiOmniVideoParameters } from "../shared/
 import { resolveMinimaxMode, videoRatioIsAdaptive } from "../shared/video-modes.js";
 import { normalizeAspectFields } from "../shared/channel-fields.js";
 import { VIDEO_DEFAULTS } from "../shared/video-capabilities.js";
+import { stat } from "node:fs/promises";
+import path from "node:path";
 import crypto from "node:crypto";
 import { DEFAULT_IMAGE_SIZE, MAX_INLINE_MEDIA_CHARS, normalizeImageSize, VIDEO_MEDIA_FIELDS } from "../shared/types.js";
 import { isImageAdapter, isVideoAdapter } from "../shared/kinds.js";
@@ -11,13 +13,14 @@ import type { SunoTaskMeta } from "../shared/suno.js";
 import { SEEDREAM_ADAPTER, SEEDREAM_DEFAULT_WATERMARK, seedreamSize } from "../shared/seedream.js";
 import { seedreamResultMeta } from "./seedream-result.js";
 import type { AppDatabase, DbChannel } from "./db.js";
-import { canRecoverVideoSubmission, type TaskPatch, type TaskRow } from "./db-tasks.js";
+import type { PendingOutput } from "./output-recovery.js";
+import { archiveFailed, canRecoverVideoSubmission, type TaskPatch, type TaskRow } from "./db-tasks.js";
 import {
   RemoteApiError,
   applyAuth,
   buildGenerationRequest,
   buildWanMedia,
-  requestForDiagnostic,
+  extractImageCandidates, requestForDiagnostic,
   sendPreparedRequest,
 } from "./adapters.js";
 import {
@@ -99,7 +102,7 @@ type TaskRunnerStore = Pick<AppDatabase,
   | "createTask" | "getTaskRow" | "getTaskView" | "updateTask" | "listPendingTasks"
   | "taskHasConversationReferences" | "insertAsset" | "insertDiagnostic" | "updateDiagnostic"
   | "getConversation" | "localWorkspaces" | "appendMessage" | "listAssets"
->;
+> & Partial<Pick<AppDatabase, "markRecovery" | "hasRecovery" | "pruneOutputs" | "pendingOutputs" | "listDiagnostics" | "rememberOutput" | "forgetOutput">>;
 
 export class TaskRunner {
   private readonly running = new Set<string>();
@@ -114,9 +117,9 @@ export class TaskRunner {
   private readonly inputFiles: TaskInputFiles;
   private readonly outputFiles: TaskOutputFiles;
 
-  constructor(private readonly db: TaskRunnerStore, private readonly sessionKeys: KeyStore) {
+  constructor(private readonly db: TaskRunnerStore, private readonly sessionKeys: KeyStore, prewarm?: (id: string, file: string) => Promise<void>) {
     this.inputFiles = new TaskInputFiles(db.inputsDir);
-    this.outputFiles = new TaskOutputFiles(db, sessionKeys);
+    this.outputFiles = new TaskOutputFiles(db, sessionKeys, prewarm);
   }
 
   private async archiveOutputs(taskId: string) {
@@ -147,6 +150,10 @@ export class TaskRunner {
 
   /** 写库 + 广播，所有状态变更都从这里走，事件就不会漏 */
   private updateTask(taskId: string, patch: TaskPatch) {
+    if (patch.status === "failed" && /^ASSET_/.test(patch.errorCode ?? "")) {
+      const count = this.db.listAssets(taskId).length;
+      if (count) patch = { ...patch, errorCode: "ASSET_PARTIAL", errorMessage: "已保存 " + count + " 份，仅需恢复缺失产物。" + patch.errorMessage };
+    }
     this.db.updateTask(taskId, patch);
     const task = this.db.getTaskView(taskId);
     if (task) this.emitEvent({ kind: isTerminalStatus(task.status) ? "finished" : "progress", task });
@@ -209,6 +216,7 @@ export class TaskRunner {
     if (referenceVideoUploadChannelVersion && channel.updatedAt !== referenceVideoUploadChannelVersion) {
       throw new AppError("CONFIRMATION_STALE", "参考视频的渠道配置已改变，请重新发起并确认", 409);
     }
+    if (channel.adapterType !== "midjourney") delete input.midjourneyVersion;
     if (!channel.models.includes(input.model)) throw new AppError("MODEL_NOT_FOUND", "该模型不在渠道模型列表中", 400);
     const musicPromptOptional = channel.adapterType === "suno-music" && (input.musicMode === "sound" || input.musicMode === "mashup");
     if (!input.prompt.trim() && !musicPromptOptional) throw new AppError("INVALID_INPUT", "提示词不能为空", 400);
@@ -411,7 +419,7 @@ export class TaskRunner {
             const failedPhase = phase === "prepare" ? "prepare"
               : normalized.code === "RESPONSE_PARSE_FAILED" ? "parse_result"
               : normalized.code === "ASSET_DOWNLOAD_FAILED" ? "download_result" : "save_result";
-            this.recordDiagnosticFailure(taskId, failedPhase, phaseStartedAt, normalized, error);
+            if (!normalized.code.startsWith("ASSET_")) this.recordDiagnosticFailure(taskId, failedPhase, phaseStartedAt, normalized, error);
           }
           this.updateTask(taskId, { status: "failed", errorCode: normalized.code, errorMessage: normalized.message, finishedAt: new Date().toISOString() });
         }
@@ -430,14 +438,18 @@ export class TaskRunner {
     return this.db.getTaskView(taskId)!;
   }
 
-  async retry(taskId: string) {
+  async retry(taskId: string, explicitRegeneration = false) {
     const task = this.requireTask(taskId);
     if (canRecoverVideoSubmission(task, this.db.getChannel(task.channelId)?.adapterType)) {
       throw new AppError("SUBMISSION_UNKNOWN", "上游可能已接收该任务，请先到渠道核对。已有任务 ID 可在请求诊断中找回视频", 409);
     }
     if (task.errorCode === "SUBMISSION_UNKNOWN") throw new AppError("SUBMISSION_UNKNOWN", "上游可能已接收该任务，请先到渠道核对提交结果", 409);
     if (!isTerminalStatus(task.status)) throw new AppError("TASK_IN_FLIGHT", "任务正在处理，请等待结果", 409);
-    if (task.errorCode === "VIDEO_TIMEOUT" || this.canRetryVideoDownload(task)) return this.continuePolling(taskId);
+    if (task.errorCode === "VIDEO_TIMEOUT" || this.canRestoreOutput(task)) return this.continuePolling(taskId);
+    if (!explicitRegeneration && (this.db.hasRecovery?.(taskId) || (task.errorCode === "SERVICE_RESTARTED" && this.db.listAssets(taskId).length))) {
+      if (task.status === "succeeded") return this.db.getTaskView(taskId)!;
+      throw new AppError("TASK_NOT_RESUMABLE", "该任务已尝试恢复，未重新生成。请核对原任务后明确选择重新生成。", 409);
+    }
     const stored = JSON.parse(task.inputJson) as StoredGenerationInput;
     const { input, videos: storedVideos, audios: storedAudios } = await this.inputFiles.restore(stored);
     const referenceVideoUploads = [];
@@ -450,21 +462,119 @@ export class TaskRunner {
     }, [], undefined, privateTask ? "conversation" : "public", task.ownerConversationId ?? undefined);
   }
 
-  private canRetryVideoDownload(task: TaskRow) {
-    return task.status === "failed" && task.errorCode === "ASSET_DOWNLOAD_FAILED" && Boolean(task.remoteTaskId)
-      && isVideoAdapter(this.db.getChannel(task.channelId)?.adapterType ?? "");
+  private canRestoreOutput(task: TaskRow) {
+    return archiveFailed(task, this.db.getChannel(task.channelId)?.adapterType);
+  }
+
+  // Only query the original remote IDs. Never fall back to the submit path.
+  private async refreshOutput(task: TaskRow, channel: DbChannel, item: PendingOutput): Promise<PendingOutput | undefined> {
+    const spec = asyncProviderSpec(channel.adapterType);
+    if (!spec || !task.remoteTaskId) return;
+    const key = this.resolveKey(channel);
+    const suno = this.db.getTaskView(task.id)?.remoteMeta?.suno;
+    const ids = suno?.remoteIds?.length ? suno.remoteIds : [task.remoteTaskId];
+    for (const id of ids) {
+      if (this.db.getTaskRow(task.id)?.status !== "running") return;
+      const path = joinEndpoint(channel.baseUrl, spec.pollPath(id));
+      const headers: Record<string, string> = suno ? { Accept: "application/json", "New-Api-User": "1" } : videoPollHeaders(channel, key);
+      const url = suno ? applyAuth(path, headers, channel, key) : path;
+      const { response, payload } = await readVideoPoll(url, headers, channel, 15_000);
+      if (!response.ok) continue;
+      const result = payload as { output?: { last_frame_url?: string }; last_frame_url?: string };
+      const candidates = spec.extractResults(payload).filter(r => r.kind === (item.result?.kind ?? "image"));
+      const clip = item.result?.remoteClipId;
+      const fresh = item.optionalTail ? result?.output?.last_frame_url ?? result?.last_frame_url
+        : (clip ? candidates.find(r => r.remoteClipId === clip) : candidates[item.index])?.url;
+      if (!fresh || !/^https?:\/\//i.test(fresh) || fresh === (item.result?.url ?? item.image?.url)) continue;
+      return item.result ? { ...item, result: { ...item.result, url: fresh } } : { ...item, image: { ...item.image, url: fresh } };
+    }
+  }
+
+  private async restorePending(task: TaskRow, channel: DbChannel, pending: PendingOutput[]) {
+    let failure: unknown;
+    const running = () => this.db.getTaskRow(task.id)?.status === "running";
+    for (const item of pending.slice().sort((a,b) => Number(!!a.optionalTail) - Number(!!b.optionalTail))) {
+      if (!running() || (item.optionalTail && failure)) break;
+      try {
+        try {
+          await this.outputFiles.restore(task.id, [item], channel);
+        } catch (error) {
+          if (!(error instanceof AppError) || !/HTTP (403|404|410)\b/.test(error.message) || !task.remoteTaskId) throw error;
+          const fresh = await this.refreshOutput(task, channel, item).catch(() => undefined);
+          if (!fresh || !running()) throw error;
+          await this.outputFiles.restore(task.id, [fresh], channel);
+        }
+      } catch (error) {
+        if (item.optionalTail && this.db.listAssets(task.id).some(a => a.mimeType.startsWith("video/"))) {
+          const meta = this.db.getTaskView(task.id)?.remoteMeta;
+          this.updateTask(task.id, { remoteMeta: JSON.stringify({ ...meta, happyWan: { warning: "视频已保存，尾帧下载失败。" } }) });
+        } else failure = error;
+      }
+    }
+    if (failure) throw failure;
+  }
+
+  private async restoreOutputs(task: TaskRow, channel: DbChannel, pending: PendingOutput[]) {
+    const taskId = task.id;
+    if (this.running.has(taskId)) return;
+    this.db.markRecovery?.(taskId);
+    this.running.add(taskId);
+    try {
+      this.updateTask(taskId, { status: "running", errorCode: null, errorMessage: null, finishedAt: null });
+      await this.restorePending(task, channel, pending).finally(() => this.archiveOutputs(taskId));
+      if (this.db.getTaskRow(taskId)?.status !== "running") return;
+      const suno = this.db.getTaskView(taskId)?.remoteMeta?.suno;
+      if (suno) {
+        const tracks = [...(suno.tracks ?? [])];
+        for (const { result } of pending) {
+          if (result?.remoteClipId && result.suno && !tracks.some(t => t.clipId === result.remoteClipId)) {
+            tracks.push({ ...result.suno, clipId: result.remoteClipId });
+          }
+        }
+        this.updateTask(taskId, { remoteMeta: JSON.stringify({ suno: { ...suno, tracks, warning: undefined } }) });
+      }
+      this.updateTask(taskId, { status: "succeeded", progress: 100, finishedAt: new Date().toISOString() });
+    } catch (error) {
+      if (this.db.getTaskRow(taskId)?.status === "running") {
+        this.markFailed(taskId, error instanceof AppError ? error.code : "ASSET_SAVE_FAILED",
+          error instanceof AppError ? error.message : "恢复失败，请检查本地保存目录");
+      }
+    } finally { this.running.delete(taskId); }
   }
 
   continuePolling(taskId: string): Task {
     const task = this.requireTask(taskId);
-    if (task.remoteTaskId && (task.status === "running" || task.status === "succeeded")) return this.db.getTaskView(taskId)!;
-    if (!task.remoteTaskId || (task.errorCode !== "VIDEO_TIMEOUT" && !this.canRetryVideoDownload(task))) {
+    if (task.status === "running" || task.status === "succeeded") return this.db.getTaskView(taskId)!;
+    const recovering = this.canRestoreOutput(task);
+    if (recovering) {
+      const channel = this.requireChannel(task.channelId);
+      const pending = this.db.pendingOutputs?.(taskId) ?? [];
+      if (!pending.length && !task.remoteTaskId) {
+        // Legacy synchronous tasks have no journal. Only trust the original successful response.
+        const response = this.db.listDiagnostics?.(taskId).find(d => d.httpStatus && d.httpStatus >= 200 && d.httpStatus < 300)?.response;
+        const saved = this.db.listAssets(taskId);
+        const numbered = saved.every(asset => asset.fileName.startsWith(taskId + "-"));
+        for (const [index, image] of extractImageCandidates(response).entries()) {
+          const exists = numbered ? saved.some(asset => asset.fileName.startsWith(taskId + "-" + (index + 1) + ".")) : index < saved.length;
+          if (!exists && image.url && /^https?:\/\//i.test(image.url) && !image.url.includes("[REDACTED]")) {
+            pending.push({ slot: "image:" + index, index, image });
+          }
+        }
+        if (!pending.length) throw new AppError("TASK_NOT_RESUMABLE", "原产物地址缺失或已脱敏，无法恢复。请到渠道查看原任务。", 409);
+      }
+      if (pending.length) {
+        void this.restoreOutputs(task, channel, pending);
+        return this.db.getTaskView(taskId)!;
+      }
+    }
+    if (!task.remoteTaskId || (task.errorCode !== "VIDEO_TIMEOUT" && !recovering)) {
       throw new AppError("TASK_NOT_RESUMABLE", "该任务无法继续查询", 409);
     }
     const channel = this.requireChannel(task.channelId);
     const spec = asyncProviderSpec(channel.adapterType);
     if (!spec) throw new AppError("CHANNEL_UNSUPPORTED", "当前渠道不能查询该任务", 400);
     const key = this.resolveKey(channel);
+    this.db.markRecovery?.(taskId);
     void this.resumePolling(taskId, task.remoteTaskId, channel, spec, key);
     return this.db.getTaskView(taskId)!;
   }
@@ -518,8 +628,36 @@ export class TaskRunner {
    * 渠道被删）没法跨重启恢复，只能标记失败。
    */
   async resume() {
+    this.db.pruneOutputs?.();
     for (const task of this.db.listPendingTasks()) {
       const channel = this.db.getChannel(task.channelId);
+      const pending = this.db.pendingOutputs?.(task.id);
+      if (channel && pending?.length && (!task.remoteTaskId || pending.some(item => item.result?.kind === "video"))) {
+        void this.restoreOutputs(task, channel, pending);
+        continue;
+      }
+      if (!task.remoteTaskId && !pending?.length) {
+        const assets = this.db.listAssets(task.id);
+        if (assets.length) {
+          this.db.markRecovery?.(task.id);
+          let input: Partial<StoredGenerationInput>;
+          try { input = JSON.parse(task.inputJson || "{}") ?? {}; }
+          catch {
+            this.markFailed(task.id, "ASSET_PARTIAL", "历史参数不完整，已保留本地文件。请核对原任务。");
+            continue;
+          }
+          const intact = await Promise.all(assets.map(asset =>
+            stat(path.join(asset.baseDir || this.db.assetsDir, asset.relativePath))
+              .then(file => file.isFile() && file.size === asset.byteSize && file.size > 0, () => false)));
+          if (this.db.getTaskRow(task.id)?.status !== task.status) continue;
+          if (assets.length >= (input.count ?? 1) && intact.every(Boolean)) {
+            await this.archiveOutputs(task.id);
+            if (this.db.getTaskRow(task.id)?.status !== task.status) continue;
+            this.updateTask(task.id, { status: "succeeded", progress: 100, errorCode: null, errorMessage: null, finishedAt: new Date().toISOString() });
+          } else this.markFailed(task.id, "ASSET_PARTIAL", "恢复时发现部分产物，请核对原任务");
+          continue;
+        }
+      }
       const spec = channel && task.remoteTaskId ? asyncProviderSpec(channel.adapterType) : null;
       if (!channel || !spec) {
         if ((task.agentOperationId || channel?.adapterType === "suno-music" || isVideoAdapter(channel?.adapterType ?? "")) && task.status === "submitting") {
@@ -577,7 +715,7 @@ export class TaskRunner {
     };
     let diagnosticId: string | undefined;
     let httpStatus: number | undefined;
-    const request = redact(requestForDiagnostic(prepared));
+    const request = redact(scrubDiagnostic(requestForDiagnostic(prepared)));
     const record = (entry: Parameters<TaskRunnerStore["updateDiagnostic"]>[1]) => {
       try {
         if (diagnosticId) this.db.updateDiagnostic(diagnosticId, entry);
@@ -745,20 +883,36 @@ export class TaskRunner {
           if (chosen.length === 0) {
             throw new AppError(
               "RESPONSE_PARSE_FAILED",
-              `生成完成但响应中没有找到可保存的产物。原始响应：${JSON.stringify(payload).slice(0, 500)}`,
+              `生成完成但响应中没有找到可保存的产物。请核对渠道记录。`,
               502,
             );
           }
           // 下载失败时会把产物链接带进报错，方便手动打开核对
           const taskInput = JSON.parse(this.db.getTaskRow(localTaskId)?.inputJson ?? "{}") as StoredGenerationInput;
-          if (channel.adapterType === "wan-video" && taskInput.model === "happywan") {
-            const tail = (payload as {output?: {last_frame_url?: unknown}})?.output?.last_frame_url;
-            if (taskInput.wanReturnLastFrame && typeof tail === "string" && /^https?:\/\//i.test(tail)) {
-              chosen.push({ kind: "image", url: tail, mimeType: "image/jpeg", strong: true });
+          const result = payload as { output?: { last_frame_url?: unknown }; last_frame_url?: unknown };
+          const tail = result?.output?.last_frame_url ?? result?.last_frame_url;
+          const happy = channel.adapterType === "wan-video" && taskInput.model === "happywan";
+          const save = (items: typeof chosen) => this.outputFiles.saveResults(localTaskId, items, channel, 0,
+            { model: taskInput.model, imageSize: taskInput.imageSize });
+          const wantTail = happy && chosen.some(item => item.kind === "video")
+            && (taskInput.wanReturnLastFrame ?? taskInput.rawParameters?.return_last_frame) === true
+            && typeof tail === "string" && /^https?:\/\//i.test(tail);
+          if (wantTail) this.db.rememberOutput?.(localTaskId, "image:0", {
+            slot: "image:0", index: 0, optionalTail: true, image: { url: tail, mimeType: "image/jpeg" },
+          });
+          try {
+            await save(chosen);
+            if (wantTail && this.db.getTaskRow(localTaskId)?.status === "running") {
+              try {
+                await save([{ kind: "image", url: tail, mimeType: "image/jpeg", strong: true }]);
+              } catch (error) {
+                if (!(error instanceof AppError) ||
+                  !["ASSET_DOWNLOAD_FAILED", "ASSET_INVALID", "ASSET_TOO_LARGE", "ASSET_SAVE_FAILED"].includes(error.code)) throw error;
+                const meta = this.db.getTaskView(localTaskId)?.remoteMeta;
+                this.updateTask(localTaskId, { remoteMeta: JSON.stringify({ ...meta, happyWan: { warning: "视频已保存，尾帧下载失败。" } }) });
+              }
             }
-          }
-          await this.outputFiles.saveResults(localTaskId, chosen, channel, 0, { model: taskInput.model, imageSize: taskInput.imageSize })
-            .finally(() => this.archiveOutputs(localTaskId));
+          } finally { await this.archiveOutputs(localTaskId); }
           if (this.db.getTaskRow(localTaskId)?.status !== "running") return;
           this.updateTask(localTaskId, { status: "succeeded", progress: 100, finishedAt: new Date().toISOString() });
           return;
@@ -860,6 +1014,8 @@ export class TaskRunner {
     const tracks = new Map((meta.tracks ?? []).map(item => [item.clipId, item]));
     let saved = existingAssets.length;
     let downloadError: unknown;
+    const occupied = new Set(existingAssets.map(asset => asset.fileName.split(".")[0]));
+    let nextIndex = 0;
     for (const item of candidates.values()) {
       if (!running()) return;
       if (saved >= expected) break;
@@ -870,7 +1026,8 @@ export class TaskRunner {
           if (!running()) return;
           if (timed) item.timedLyrics = timed;
         }
-        await this.outputFiles.saveResults(taskId, [item], channel, saved);
+        while (occupied.has(taskId + "-" + (nextIndex + 1))) nextIndex++;
+        await this.outputFiles.saveResults(taskId, [item], channel, nextIndex++);
         if (item.remoteClipId && item.suno) tracks.set(item.remoteClipId, { ...item.suno, clipId: item.remoteClipId });
         if (item.remoteClipId) existing.add(item.remoteClipId);
         saved += 1;
@@ -884,8 +1041,8 @@ export class TaskRunner {
       : undefined;
     this.updateTask(taskId, { remoteMeta: JSON.stringify({ suno: { remoteIds: ids, tracks: [...tracks.values()], warning } }) });
     if (timedOut) throw new AppError("VIDEO_TIMEOUT", "已暂停查询，可继续查询原任务。", 504);
+    if (downloadError && saved < expected) throw downloadError;
     if (!saved) {
-      if (downloadError) throw downloadError;
       throw new AppError("REMOTE_TASK_FAILED", failures.values().next().value || "没有返回已完成的音频", 502);
     }
     this.updateTask(taskId, { status: "succeeded", progress: 100, finishedAt: new Date().toISOString() });
@@ -911,10 +1068,30 @@ export class TaskRunner {
   }
 }
 
+function scrubText(text: string) {
+  return text.replace(/(https?:\/\/)[^/\s@]+@/gi, "$1[REDACTED]@")
+    .replace(/(https?:\/\/[^\s?"']+)\?[^\s"']+/gi, "$1?[REDACTED]")
+    .replace(/Bearer\s+[\w.+/=-]+/gi, "Bearer [REDACTED]")
+    .replace(/\bsk-[\w-]{12,}/g, "[REDACTED]");
+}
+
+function scrubDiagnostic(value: unknown): unknown {
+  if (typeof value === "string") return scrubText(value);
+  if (Array.isArray(value)) return value.map(scrubDiagnostic);
+  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, scrubDiagnostic(item)]));
+  return value;
+}
+
 function truncatePayload(payload: unknown) {
   let compacted = false;
   const json = JSON.stringify(payload, (_key, value: unknown) => {
-    if (typeof value !== "string" || value.length <= 50_000) return value;
+    if (/authorization|api[-_]?key|token|secret|cookie|password/i.test(_key)) { compacted = true; return "[REDACTED]"; }
+    if (typeof value !== "string") return value;
+    if (value.length <= 50_000) {
+      const safe = scrubText(value);
+      if (safe !== value) compacted = true;
+      return safe;
+    }
     compacted = true;
     return `[large value omitted: ${value.length} characters]`;
   });
@@ -948,7 +1125,7 @@ function inlineMediaSize(input: GenerationInput) {
 
 export function normalizeError(error: unknown) {
   if (error instanceof AppError) return error;
-  if (error instanceof RemoteApiError) return new AppError("REMOTE_REQUEST_FAILED", error.message, error.status, redact(error.payload));
+  if (error instanceof RemoteApiError) return new AppError("REMOTE_REQUEST_FAILED", scrubText(error.message), error.status, redact(truncatePayload(error.payload)));
   const message = error instanceof Error ? error.message : "未知错误";
   if (/timeout|aborted/i.test(message)) return new AppError("REQUEST_TIMEOUT", "请求超时", 504);
   return new AppError("INTERNAL_ERROR", message, 500);
@@ -976,5 +1153,5 @@ function requestCauseCode(original: unknown) {
 
 function diagnosticError(error: AppError, original: unknown): NonNullable<RequestDiagnosticTrace["error"]> {
   const causeCode = requestCauseCode(original);
-  return { code: error.code, message: error.message, ...(causeCode ? { causeCode } : {}) };
+  return { code: error.code, message: scrubText(error.message), ...(causeCode ? { causeCode } : {}) };
 }

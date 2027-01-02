@@ -670,6 +670,53 @@ it("图组双击展开、可改变排列及主图，并保持每张图片各自�
   }
 });
 
+it("右键菜单按实际尺寸避让边缘，63% 缩放时仍按原始点击坐标添加图片", async () => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  const initial = board("context");
+  initial.viewport = { x: 30, y: 15, scale: 0.63 };
+  vi.spyOn(api, "board").mockResolvedValue(initial);
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const noop = () => {};
+  const addNode = vi.fn();
+  function Harness({ active }: { active: boolean }) {
+    const state = useBoard(initial.id, noop);
+    return <WorkspaceSurface view="board" active={active}>
+      <BoardCanvas board={{ ...state, addNode }} assets={new Map()} onPickImage={noop} onUploadMediaIntoNode={noop}
+        onUploadFiles={noop} onPreviewAsset={noop} onDeleteNode={noop} onCompareVersions={noop}
+        onExtractFrame={noop} renderNodeSettings={() => null} />
+    </WorkspaceSurface>;
+  }
+  try {
+    await act(async () => root.render(<Harness active />));
+    const canvas = host.querySelector<HTMLElement>(".board-canvas")!;
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      return this === canvas ? new DOMRect(20, 50, 1000, 710) : new DOMRect(0, 0, 184, 521);
+    });
+    const open = () => act(() => {
+      canvas.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, button: 2, clientX: 995, clientY: 695 }));
+    });
+    open();
+    const menu = document.body.querySelector<HTMLElement>(":scope > .board-canvas-popup")!;
+    expect(menu.style.left).toBe(`${window.innerWidth - 184 - 8}px`);
+    expect(menu.style.top).toBe(`${window.innerHeight - 521 - 8}px`);
+    act(() => {
+      const image = menu.querySelectorAll("button")[1];
+      image.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+      image.click();
+    });
+    expect(addNode).toHaveBeenCalledWith("image", { x: 1500, y: 1000 });
+    expect(menu.isConnected).toBe(false);
+    open();
+    await act(async () => root.render(<Harness active={false} />));
+    expect(document.querySelector(".board-canvas-popup")).toBeNull();
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
 it("只有可见画布接收未被处理的系统图片粘贴", async () => {
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
   vi.spyOn(api, "board").mockResolvedValue(board("paste"));
@@ -779,3 +826,127 @@ it("画布在同一帧累积触控板捏合，保持光标锚点并按最终视�
     vi.unstubAllGlobals();
   }
 });
+
+it("视口移动时保留跨屏和已选连线，返回后恢复离屏连线", async () => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(1000);
+  vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(800);
+  const initial = board("viewport");
+  initial.viewport = { x: 10, y: 10, scale: 1 };
+  initial.doc.nextRef = 5;
+  initial.doc.nodes = [-3000, 3000, 5000, 5500].map((x, i) => ({
+    id: "card" + i, ref: "n" + (i + 1), x, y: 200, width: 240, height: 160,
+    title: "测试", createdAt: "", updatedAt: "",
+    ...(i % 2 ? { type: "config" as const, mode: "image" as const, prompt: "", count: 1, useUpstreamText: true, status: "idle" as const }
+      : { type: "text" as const, text: "提示词" }),
+  }));
+  initial.doc.edges = [
+    { id: "cross", source: "card0", target: "card1", kind: "input", role: "text" },
+    { id: "far", source: "card2", target: "card3", kind: "input", role: "text" },
+  ];
+  vi.spyOn(api, "board").mockResolvedValue(initial);
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const toast = vi.fn();
+  const noop = () => {};
+  let state!: ReturnType<typeof useBoard>;
+  function Harness() {
+    state = useBoard(initial.id, toast);
+    return <BoardCanvas board={state} assets={new Map()} onPickImage={noop} onUploadMediaIntoNode={noop}
+      onUploadFiles={noop} onPreviewAsset={noop} onDeleteNode={noop} onCompareVersions={noop}
+      onExtractFrame={noop} renderNodeSettings={() => null} />;
+  }
+  const wire = (id: string) => host.querySelector(`[data-board-edge-id="${id}"]`);
+  try {
+    await act(async () => { root.render(<Harness />); });
+    expect(host.querySelectorAll("[data-board-node-id]")).toHaveLength(0);
+    expect(wire("cross")).toBeTruthy();
+    expect(wire("far")).toBeNull();
+    act(() => state.setViewport({ x: -4900, y: 0, scale: 1 }));
+    expect(wire("cross")).toBeNull();
+    const far = wire("far")!;
+    act(() => { far.querySelector(".board-edge-hit")!.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true })); });
+    act(() => state.setViewport(initial.viewport));
+    expect(wire("far")?.classList.contains("is-selected")).toBe(true);
+    expect(wire("cross")).toBeTruthy();
+    expect(state.view?.doc.edges).toHaveLength(2);
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("节点拖拽、缩放尺寸和平移途中改变视口，连线取消不会创建输入", async () => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  const initial = board("drag-zoom");
+  initial.viewport = { x: 10, y: 10, scale: 1 };
+  const base = { x: 0, y: 0, width: 240, height: 200, title: "节点", createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" };
+  initial.doc.nodes = [
+    { ...base, id: "text", ref: "n1", type: "text", text: "场景" },
+    { ...base, x: 400, id: "video", ref: "n2", type: "config", mode: "video",
+      prompt: "", count: 1, useUpstreamText: true, status: "idle" },
+  ];
+  initial.doc.nextRef = 3;
+  vi.spyOn(api, "board").mockResolvedValue(initial);
+  vi.spyOn(api, "saveBoard").mockImplementation(async (_id, input) => ({ ...initial, version: 2, doc: input.doc }));
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const noop = () => {};
+  let state!: ReturnType<typeof useBoard>;
+  function Harness() {
+    state = useBoard(initial.id, noop);
+    return <BoardCanvas board={state} assets={new Map()} onPickImage={noop} onUploadMediaIntoNode={noop}
+      onUploadFiles={noop} onPreviewAsset={noop} onDeleteNode={noop} onCompareVersions={noop}
+      onExtractFrame={noop} renderNodeSettings={() => null} />;
+  }
+  try {
+    await act(async () => { root.render(<Harness />); });
+    const canvas = host.querySelector(".board-canvas")!;
+    const text = host.querySelector('[data-board-node-id="text"]')!;
+    const handle = text.querySelector("[data-board-resize]")!;
+    const port = text.querySelector("[data-board-port]")!;
+    for (const el of [canvas, text, handle, port]) Object.assign(el, { hasPointerCapture: () => false });
+    const drag = async (el: Element, button = 0) => {
+      act(() => state.setViewport(initial.viewport));
+      boardPointer(el, "pointerdown", 60, 60, button);
+      boardPointer(el, "pointermove", 100, 60, button);
+      if (button === 1) await act(async () => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
+      const { x, y } = state.viewport;
+      act(() => state.setViewport({ x: 2 * x - 100, y: 2 * y - 60, scale: 2 }));
+      boardPointer(el, "pointermove", 104, 60, button);
+      boardPointer(el, "pointerup", 104, 60, button);
+    };
+    await drag(text);
+    expect(state.view?.doc.nodes[0]).toMatchObject({ x: 42, y: 0 });
+    await drag(handle);
+    expect(state.view?.doc.nodes[0]).toMatchObject({ width: 282, height: 200 });
+    await drag(canvas, 1);
+    expect(state.viewport).toEqual({ x: 4, y: -40, scale: 2 });
+    const target = host.querySelector('[data-board-node-id="video"]');
+    expect(target).toBeTruthy();
+    const hit = vi.fn(() => target);
+    Object.defineProperty(document, "elementFromPoint", { value: hit, configurable: true });
+    boardPointer(port, "pointerdown", 10, 10);
+    boardPointer(port, "pointercancel", 410, 10);
+    expect(hit).not.toHaveBeenCalled();
+    expect(state.view?.doc.edges).toHaveLength(0);
+    boardPointer(port, "pointerdown", 10, 10);
+    boardPointer(port, "pointerup", 410, 10);
+    expect(hit).toHaveBeenCalledOnce();
+    expect(state.view?.doc.edges).toMatchObject([{ source: "text", target: "video", role: "text" }]);
+    await drag(host.querySelector(".board-edge-hit")!, 1);
+    expect(state.viewport).toEqual({ x: 4, y: -40, scale: 2 });
+  } finally {
+    Reflect.deleteProperty(document, "elementFromPoint");
+    act(() => root.unmount());
+    host.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
+function boardPointer(element: Element, type: string, clientX: number, clientY: number, button = 0) {
+  act(() => {
+    element.dispatchEvent(Object.assign(new MouseEvent(type, { bubbles: true, clientX, clientY, button }), { pointerId: 1 }));
+  });
+}

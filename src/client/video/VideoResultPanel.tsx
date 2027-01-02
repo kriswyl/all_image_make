@@ -1,3 +1,4 @@
+import { useWorkspaceActive } from "../WorkspaceSurface";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -46,7 +47,7 @@ export interface VideoResultPanelProps {
 }
 
 function canRetryVideoDownload(task: Task) {
-  return task.status === "failed" && task.errorCode === "ASSET_DOWNLOAD_FAILED" && Boolean(task.upstreamTaskId);
+  return task.canRedownload || task.status === "failed" && ["ASSET_DOWNLOAD_FAILED", "VIDEO_FETCH_FAILED"].includes(task.errorCode ?? "") && Boolean(task.upstreamTaskId);
 }
 
 function videoRetryLabel(task: Task) {
@@ -93,7 +94,7 @@ function matches(task: Task, filter: Filter) {
 function stateOf(task: Task): { key: "running" | "done" | "failed"; label: string } {
   if (isRunning(task)) return { key: "running", label: statusLabels[task.status] };
   if (isDone(task)) return { key: "done", label: statusLabels.succeeded };
-  return { key: "failed", label: task.status === "cancelled" ? "已取消" : task.status === "expired" ? "已超时" : "失败" };
+  return { key: "failed", label: canRetryVideoDownload(task) ? "归档待恢复" : task.status === "cancelled" ? "已取消" : task.status === "expired" ? "已超时" : "失败" };
 }
 
 /** 00:05 这种时长角标；拿不到真实时长就用请求时的秒数 */
@@ -127,6 +128,7 @@ function metaParts(task: Task): string[] {
 }
 
 export function VideoResultPanel({ task, tasks, hidden = false, onDiagnostics, onTask, onSelectTask, onReuse, onDelete, onToast }: VideoResultPanelProps) {
+  const active = useWorkspaceActive();
   const [filter, setFilter] = useState<Filter>("all");
   const [sort, setSort] = useState<SortOrder>("new");
   const [page, setPage] = useState(0);
@@ -153,6 +155,7 @@ export function VideoResultPanel({ task, tasks, hidden = false, onDiagnostics, o
    * 高度由父级决定，不会和卡片数量互相拉扯成死循环。
    */
   useEffect(() => {
+    if (!active) return;
     const element = scrollRef.current;
     if (!element) return;
     const measure = () => setArea({ width: element.clientWidth, height: element.clientHeight });
@@ -164,7 +167,7 @@ export function VideoResultPanel({ task, tasks, hidden = false, onDiagnostics, o
     const observer = new ResizeObserver(measure);
     observer.observe(element);
     return () => observer.disconnect();
-  }, []);
+  }, [active]);
 
   const counts = useMemo(() => ({
     all: tasks.length,
@@ -221,11 +224,11 @@ export function VideoResultPanel({ task, tasks, hidden = false, onDiagnostics, o
   useEffect(() => { if (openTaskId && !openTask) setOpenTaskId(null); }, [openTaskId, openTask]);
 
   useEffect(() => {
-    if (!openTaskId) return;
+    if (!active || !openTaskId) return;
     const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") setOpenTaskId(null); };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [openTaskId]);
+  }, [openTaskId, active]);
 
   function openTaskDetail(item: Task) {
     setMenuTaskId(null);
@@ -292,6 +295,8 @@ export function VideoResultPanel({ task, tasks, hidden = false, onDiagnostics, o
     </div>
   ) : null;
 
+  useEffect(() => { if (!active) { setMenuTaskId(null); setSortOpen(false); setOpenTaskId(null); } }, [active]);
+  if (!active) return null;
   return (
     <section className="record-panel" aria-label="创作记录" hidden={hidden}>
       <div className="record-head">
@@ -489,6 +494,7 @@ function RecordCard(props: {
       <div className="record-body">
         <div className="record-title-row">
           <h3 title={task.prompt || undefined}>{task.prompt || "未命名视频"}</h3>
+          {task.remoteMeta?.happyWan?.warning && <small>{task.remoteMeta.happyWan.warning}</small>}
           <button
             type="button"
             className="record-more"
@@ -583,8 +589,10 @@ function RecordDialog(props: {
           ) : (
             <div className="task-error">
               <AlertCircle size={26} />
-              <strong>{canRetryVideoDownload(task) ? "视频下载失败" : task.errorCode === "VIDEO_TIMEOUT" ? "查询已暂停" : task.errorCode ?? state.label}</strong>
-              <span>{task.errorMessage}</span>
+              <strong>{canRetryVideoDownload(task) ? "归档待恢复" : task.errorCode === "VIDEO_TIMEOUT" ? "查询已暂停" : task.errorCode ?? state.label}</strong>
+              {task.errorMessage && task.errorMessage.length > 100
+                ? <details style={{ maxHeight: "12rem", overflow: "auto", overflowWrap: "anywhere" }}><summary>{task.errorMessage.slice(0, 80)}… 查看详情</summary>{task.errorMessage}</details>
+                : <span>{task.errorMessage}</span>}
             </div>
           )}
         </div>

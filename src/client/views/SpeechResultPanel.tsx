@@ -1,3 +1,4 @@
+import { useWorkspaceActive } from "../WorkspaceSurface";
 import { LoadingIndicator } from "../ui/LoadingIndicator";
 import { useCallback, useMemo, useRef, useState } from "react";
 import {
@@ -104,13 +105,16 @@ export function SpeechResultPanel({ task, tasks, onDiagnostics, onTask, onSelect
   const recent = tasks.slice(0, 8);
   const dialogue = useMemo(() => dialogueFor(task), [task?.prompt, task?.effectiveParameters]);
 
+  const active = useWorkspaceActive();
+  if (!active) return null;
+
   async function update(action: "cancel" | "retry") {
     if (!task || updating) return;
-    if (action === "retry" && !confirmGeneration({ kind: "语音生成", model: task.model, channel: task.channelName, retry: true })) return;
+    if (action === "retry" && !task.canRedownload && !confirmGeneration({ kind: "语音生成", model: task.model, channel: task.channelName, retry: true })) return;
     setUpdating(true);
     try {
-      onTask(await (action === "cancel" ? api.cancel(task.id) : api.retry(task.id)));
-      if (action === "retry") onToast("success", "已重新提交");
+      onTask(await (action === "cancel" ? api.cancel(task.id) : task.canRedownload ? api.continueTaskQuery(task.id) : api.retry(task.id)));
+      if (action === "retry") onToast("success", task.canRedownload ? "正在恢复原音频" : "已重新提交");
     } catch (error) {
       onToast("error", error instanceof Error ? error.message : action === "cancel" ? "取消失败" : "重试失败");
     } finally {
@@ -138,7 +142,7 @@ export function SpeechResultPanel({ task, tasks, onDiagnostics, onTask, onSelect
             <StatusBadge status={task.status} />
             <button type="button" className="icon-button" title="查看诊断" aria-label="查看诊断" onClick={() => onDiagnostics(task)}><Eye size={16} /></button>
             {busy ? <button type="button" className="icon-button" title="取消任务" aria-label="取消任务" disabled={updating} onClick={() => void update("cancel")}><Square size={15} /></button> : null}
-            {failed ? <button type="button" className="icon-button" title="重试" aria-label="重试" disabled={updating} onClick={() => void update("retry")}><RotateCcw size={15} /></button> : null}
+            {failed ? <button type="button" className="icon-button" title={task?.canRedownload ? "重新下载" : "重试"} aria-label={task?.canRedownload ? "重新下载" : "重试"} disabled={updating} onClick={() => void update("retry")}><RotateCcw size={15} /></button> : null}
           </div> : null}
         </header>
         {busy ? (

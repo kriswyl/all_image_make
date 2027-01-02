@@ -44,6 +44,17 @@ describe("画布几何计算", () => {
     expect(placeResultNode([primary, second], { width: 50, height: 50 }, 225, 0).y).toBeGreaterThan(0);
   });
 
+  it("仅排除控制点包围盒完全离屏的曲线，保留跨屏、反向弯曲及命中范围", () => {
+    const area = { x: 0, y: 0, width: 800, height: 600 };
+    const left = { x: -2000, y: 200, width: 100, height: 80 };
+    const right = { ...left, x: 2000 };
+    expect(edgePath(left, right, area)).toBe(edgePath(left, right));
+    expect(edgePath(left, { ...left, x: -1200 }, area)).toBe("");
+    expect(edgePath({ ...left, x: -120 }, left, area)).not.toBe("");
+    expect(edgePath({ ...left, y: -48 }, { ...right, y: -48 }, area)).not.toBe("");
+    expect(edgePath({ ...left, y: -50 }, { ...right, y: -50 }, area)).toBe("");
+  });
+
   it("连线从起点右侧连接到终点左侧，保留角色样式", () => {
     const source = { x: 10, y: 20, width: 100, height: 80 } as BoardNode;
     const target = { x: 220, y: 40, width: 100, height: 80 } as BoardNode;

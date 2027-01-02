@@ -85,15 +85,17 @@ export function canvasImageResults(nodes: BoardNode[], groups: BoardGroup[], hid
 
   const results = new Map<string, CanvasImageResultGroup>();
   const cards = new Map<string, NodeRect>();
+  // Only expanded groups without a saved corner need collision detection.
+  // Their own stack is never in this list of collapsed groups.
+  const foldedBounds = prepared.flatMap(({ owner, stackBounds }) =>
+    !owner.imageResultGroup?.expanded && !hiddenByGroup.has(owner.id) ? [stackBounds] : []);
   for (const batch of prepared) {
     const { owner, ids, primaryId, layout, ordered, anchor, stack, stackBounds } = batch;
     const group = owner.imageResultGroup!;
-    const otherStacks = prepared.filter((other) => other.owner.id !== owner.id
-      && !other.owner.imageResultGroup?.expanded && !hiddenByGroup.has(other.owner.id));
     const slots = !group.expanded ? undefined : group.corner
       ? imageResultSlots(anchor, ids.length, layout, group.corner)
       : findImageResultPlacement(anchor, ids.length, layout,
-        [...imageResultObstacles(nodes, groups, new Set(ids), obstacleHidden), ...otherStacks.map((other) => other.stackBounds)],
+        [...imageResultObstacles(nodes, groups, new Set(ids), obstacleHidden), ...foldedBounds],
         undefined, stackBounds)?.slots;
     const batchCards = new Map(ordered.map((id, index) => [id, slots?.[index] ?? anchor]));
     const expanded = Boolean(slots);

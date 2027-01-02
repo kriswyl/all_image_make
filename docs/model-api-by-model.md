@@ -136,7 +136,7 @@
 - 普通 Gemini 型号同 `gemini-3.1-flash-image`；Nano Banana 3 / 3-c 另支持 8K 文生图、透明背景、联网搜索、图层拆分提示词及分层 SVG（SVG 示例 1K/2K）。
 - Gemini 生图比例菜单提供 14 种比例；具体型号 / 中转渠道是否接受各档位以实际响应为准。
 - 参考图额度按型号：Nano Banana 3 / 3-c 与已识别的 Gemini 3 图像型号最多 14 张，其它默认 8 张；单张输入 ≤20 MiB。
-- 输出文件限制与参考输入限制是两回事：普通图片结果最多 30 MiB；Nano Banana 3 的 8K 输出最多 100 MiB。
+- 输出文件限制与参考输入限制是两回事：普通图片和 Nano Banana 3 的 8K 输出统一为每张最多 100 MiB。
 
 ## mj_imagine
 

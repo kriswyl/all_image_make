@@ -104,7 +104,7 @@ async function fixture(run: (mock: ReturnType<typeof createApp> & {
         : { status: result.status, metadata: { url: result.url } });
     }
     if (url === "https://imageproxy.example.test/out.mp4") {
-      if (++downloads === 1 && options.firstDownloadStatus) return Response.json({ error: "temporarily unavailable" }, { status: options.firstDownloadStatus });
+      if (++downloads <= 3 && options.firstDownloadStatus) return Response.json({ error: "temporarily unavailable" }, { status: options.firstDownloadStatus });
       return new Response(Uint8Array.from(mp4), { headers: { "content-type": "video/mp4" } });
     }
     throw new Error(`Unexpected simulated request: ${url}`);

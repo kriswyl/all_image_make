@@ -12,7 +12,7 @@ import { assetRef, usesPlainChat, type AgentStreamEvent, type ChatMessage, type 
 import type { NativeMediaConfirmation } from "./chat-tools/native-image.js";
 import { taskKindFor } from "../shared/types.js";
 import { sunoResultLabel } from "../shared/suno.js";
-import { midjourneyUsableButtons } from "../shared/midjourney.js";
+import { midjourneyTaskButtons } from "../shared/midjourney.js";
 import { splitResultNotice } from "./agent-tools/banana-image.js";
 import { auditParameters } from "./diagnose.js";
 
@@ -50,7 +50,7 @@ export function handleTaskEvent(host: TaskEventHost, event: TaskEvent): void {
   const pending = active ?? continued;
   if (!pending) {
     // 收尾消息已经被别人处理掉了（用户中断、会话被删）。至少别让状态卡在 waiting_task
-    if (conversation.status === "waiting_task" && !pendingMessages.some(message => message.toolResult?.async)) {
+    if (conversation.status === "waiting_task" && !pendingMessages.some(message => message.toolResult?.async && !message.toolResult.data?.manualMidjourney)) {
       db.setConversationStatus(conversation.id, "idle", { touch: false });
       host.broadcast(conversation.id, { type: "done", status: "idle" });
     }
@@ -75,7 +75,7 @@ export function handleTaskEvent(host: TaskEventHost, event: TaskEvent): void {
     .filter((title): title is string => Boolean(title));
   const boardRef = typeof pending.toolResult?.data?.nodeRef === "string" ? pending.toolResult.data.nodeRef : "";
   const label = kind === "audio" ? pending.toolName === "generate_speech" ? "配音" : event.task.effectiveParameters?.task === "sound" ? "音效" : "音乐" : kind === "image" ? "图片" : "视频";
-  const summary = conversation.kind === "board" && boardRef
+  const baseSummary = conversation.kind === "board" && boardRef
     ? ok ? `画布节点 ${boardRef} 的${kind === "image" ? "图片" : kind === "video" ? "视频" : "音频"}任务已完成，结果将由画布回填。` : `画布节点 ${boardRef} 的生成失败：${event.task.errorMessage ?? event.task.errorCode ?? "上游没有返回结果"}`
     : ok && produced
     ? kind === "image" && pending.toolResult?.data?.bananaSplit === true
@@ -86,12 +86,14 @@ export function handleTaskEvent(host: TaskEventHost, event: TaskEvent): void {
         ? `${label}生成完成，共 ${producedAssets.length} ${label === "音效" ? "条" : "首"}${titles.length ? `：${titles.join(" / ")}` : ""}。${event.task.remoteMeta?.suno?.warning ?? ""}`
       : `${label}生成完成（${event.task.model}），产物 ${assetRef(produced.id)}${produced.duration ? `，约 ${produced.duration} 秒` : ""}。${event.task.remoteMeta?.seedream?.warning ? `${event.task.remoteMeta.seedream.warning}。` : ""}`
     : `${label}生成失败：${event.task.errorMessage ?? event.task.errorCode ?? "上游没有返回结果"}`;
+  const warning = ok && event.task.remoteMeta?.happyWan?.warning;
+  const summary = warning ? baseSummary + warning : baseSummary;
   // async 标记只在「等任务」时有意义；落库时丢掉，免得回放给大脑时它以为还没做完
   const previous = pending.toolResult ?? { ok: false, summary: "" };
   const { async: _pending, error: _previousError, ...rest } = previous;
   // Midjourney 的 U/V/R 按钮藏在任务 meta 里；带上给对话卡片直接渲染，
   // 用户不用跳去生成历史才能继续放大 / 变体 / 重绘。
-  const midjourneyButtons = midjourneyUsableButtons(event.task.remoteMeta?.midjourney?.buttons ?? []);
+  const midjourneyButtons = midjourneyTaskButtons(event.task.model, event.task.remoteMeta?.midjourney?.buttons ?? []);
   const imageData = state?.target.kind === "image" && operation && adapter
     ? { model: event.task.model, count: producedAssets.length, parameterNotes: auditParameters(adapter, operation.toolArgs ?? {}, event.task.effectiveParameters) }
     : undefined;
@@ -120,7 +122,9 @@ export function handleTaskEvent(host: TaskEventHost, event: TaskEvent): void {
   }
   // 旧版工具还在落库并切换到 waiting_task 时，保留 pending 供该轮结束后补查。
   // 先写成终态会使补查找不到这条消息，错过后续会话状态更新。
-  if (!continued && host.hasActiveTurn(conversation.id)) return;
+  // Explicit MJ clicks belong to their own cards, independent of the brain turn.
+  const manualMj = previous.data?.manualMidjourney === true;
+  if (!manualMj && !continued && host.hasActiveTurn(conversation.id)) return;
   db.updateMessage(pending.id, {
     content: summary, toolResult: result, status: ok ? "ok" : "error",
     ...(produced ? { assetId: produced.id } : {}),
@@ -128,7 +132,7 @@ export function handleTaskEvent(host: TaskEventHost, event: TaskEvent): void {
   });
   const updated = db.getMessage(pending.id);
   if (updated) host.broadcast(conversation.id, { type: "message", message: updated });
-  if (continued) {
+  if (continued || manualMj) {
     host.broadcast(conversation.id, { type: "progress", taskId: event.task.id, status: event.task.status, progress: event.task.progress });
     return;
   }

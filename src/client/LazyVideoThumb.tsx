@@ -20,10 +20,7 @@ export function LazyVideoThumb({ src, alt = "" }: { src: string; alt?: string })
       return;
     }
     const observer = new IntersectionObserver((entries) => {
-      if (entries.some((entry) => entry.isIntersecting)) {
-        setVisible(true);
-        observer.disconnect();
-      }
+      setVisible(entries.some(entry => entry.isIntersecting));
     }, { rootMargin: "160px" });
     observer.observe(node);
     return () => observer.disconnect();

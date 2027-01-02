@@ -111,7 +111,7 @@ it("导航、折叠与窄窗口调整共用同一个聊天页面和侧栏挂载�
     expect(container.querySelector("output")?.textContent).toBe("assets/video");
     await act(async () => rail("AI 创作").click());
     expect(item("视频生成").getAttribute("aria-current")).toBe("page");
-    await act(async () => rail("模型设置").click());
+    await act(async () => { rail("模型设置").click(); await import("../src/client/channels/ChannelsView"); });
     expect([...panel().querySelectorAll(".context-links button")].map(button => button.textContent)).toEqual(["应用设置"]);
     expect(container.querySelector('[data-view="channels"] .page-header-actions')?.textContent).toContain("按模型快速配置");
     expect(container.querySelector('[data-view="channels"] .page-header-actions')?.textContent).toContain("添加渠道");

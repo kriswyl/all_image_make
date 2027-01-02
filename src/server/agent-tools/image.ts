@@ -1,7 +1,7 @@
 import { imageOptions } from "../../shared/creative-options.js";
 import { chatBananaOptions, splitResultNotice } from "./banana-image.js";
 import { assetRef, type Conversation, type EditImageArgs, type GenerateImageArgs } from "../../shared/agent-types.js";
-import { midjourneyUsableButtons } from "../../shared/midjourney.js";
+import { midjourneyTaskButtons } from "../../shared/midjourney.js";
 import type { GenerationInput } from "../../shared/types.js";
 import { imageReferenceCountError, MAX_IMAGE_GENERATION_REFERENCES } from "../../shared/image-reference-limits.js";
 import { normalizeAgentImageDimensions } from "../../shared/image-sizes.js";
@@ -129,7 +129,8 @@ export async function generateImage(
       size: args.size, aspectRatio: args.aspectRatio, imageSize: args.imageSize,
     }, seedreamOptions);
   } catch (error) { return failResult(describeError(error), "INVALID_IMAGE_SIZE"); }
-  const requested: Record<string, unknown> = { ...dimensions, quality: args.quality, complexity: args.complexity, seedreamOptions };
+  const requested: Record<string, unknown> = { ...dimensions, quality: args.quality, complexity: args.complexity, seedreamOptions,
+    ...(channel.adapterType === "midjourney" && args.midjourneyVersion ? { midjourneyVersion: args.midjourneyVersion } : {}) };
 
   const input: GenerationInput = {
     channelId: channel.id,
@@ -138,6 +139,7 @@ export async function generateImage(
     prompt: ctx.verbatimPrompt ?? args.prompt,
     ...dimensions,
     count: args.count ?? 1,
+    ...(channel.adapterType === "midjourney" && args.midjourneyVersion ? { midjourneyVersion: args.midjourneyVersion } : {}),
     quality: args.quality,
     complexity: args.complexity,
     seedreamOptions,
@@ -211,7 +213,7 @@ export async function generateImage(
         task.remoteMeta?.seedream?.warning ? `${task.remoteMeta.seedream.warning}。` : "",
       ].join("");
       // MJ 的四宫格结果带 U/V/R 按钮；塞进卡片 data，用户能在对话里直接继续操作
-      const midjourneyButtons = midjourneyUsableButtons(task.remoteMeta?.midjourney?.buttons ?? []);
+      const midjourneyButtons = midjourneyTaskButtons(task.model, task.remoteMeta?.midjourney?.buttons ?? []);
       return {
         result: {
           ok: true,

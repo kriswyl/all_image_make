@@ -563,3 +563,9 @@
     margin-top: 6px;
   }
 }
+
+/* The inline channel picker must clear both the image stage and expanded history. */
+.image-workbench-page .header-selects {
+  position: relative;
+  z-index: 40;
+}
